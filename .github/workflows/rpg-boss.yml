@@ -1,0 +1,87 @@
+name: RPG Community Boss Raid
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+
+concurrency:
+  group: rpg-boss-raid
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  raid-turn:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.issue.title, 'rpg|')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Fetch existing boss state from output branch
+        run: |
+          if git ls-remote --exit-code --heads origin output >/dev/null 2>&1; then
+            git fetch origin output
+            git show origin/output:boss_state.json > boss_state.json 2>/dev/null || rm -f boss_state.json
+          fi
+
+      - name: Process RPG action and regenerate SVGs
+        id: turn
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          ACTION=""
+          if [ "$EVENT_NAME" = "issues" ]; then
+            ACTION=$(echo "$ISSUE_TITLE" | cut -d'|' -f2 | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+          fi
+
+          python3 generate.py \
+            --state boss_state.json \
+            --out-dir dist \
+            --readme README.md \
+            --action "$ACTION" \
+            --actor "$ACTOR" \
+            --comment-file comment.md
+
+      - name: Update README Hall of Fame on main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet README.md; then
+            git add README.md
+            git commit -m "chore(rpg): update Hall of Fame & boss status"
+            git push origin main
+          fi
+
+      - name: Publish SVGs and boss_state.json to output branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          TMP_DIR=$(mktemp -d)
+          cp dist/rpg-boss-dark.svg "$TMP_DIR/"
+          cp dist/rpg-boss-light.svg "$TMP_DIR/"
+          cp boss_state.json "$TMP_DIR/"
+
+          git checkout --orphan output
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p dist
+          cp "$TMP_DIR"/rpg-boss-*.svg dist/
+          cp "$TMP_DIR"/boss_state.json boss_state.json
+          git add dist/rpg-boss-dark.svg dist/rpg-boss-light.svg boss_state.json
+          git commit -m "chore(rpg): update Boss Raid arena SVGs and state"
+          git push -f origin output
+
+      - name: Comment and close visitor Issue
+        if: github.event_name == 'issues' && hashFiles('comment.md') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+          gh issue close "$ISSUE_NUMBER" --reason completed
