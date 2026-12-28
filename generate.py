@@ -1,30 +1,28 @@
 #!/usr/bin/env python3
 """
-GitHub RPG Hero Battle — 16-bit SNES & Game Boy SVG Generator
+GitHub Community RPG Boss Raid — Interactive Engine & 16-bit SVG Generator
 
-Fetches your real GitHub stats (commits, public repos, streak, last 26 weeks
-contribution grid) via GitHub GraphQL API and renders an animated turn-based
-16-bit RPG battle scene (zero external dependencies):
-  - dist/rpg-hero-dark.svg   (SNES Final Fantasy / Chrono Trigger style)
-  - dist/rpg-hero-light.svg  (Game Boy / Pokémon DMG 4-shade style)
+Visitors click RPG action buttons in README.md (via pre-filled GitHub Issues).
+GitHub Actions runs this script to:
+  1. Apply the RPG move (attack, sql-blast, refactor, coffee) to boss_state.json
+  2. Spawn the next boss with unique pixel art when HP reaches 0
+     (NULL DRAGON -> LEGACY HYDRA -> PROD PHANTOM)
+  3. Regenerate dist/rpg-boss-dark.svg (SNES 16-bit) & dist/rpg-boss-light.svg (Game Boy)
+  4. Update the Hall of Fame table inside README.md between <!-- RPG-HOF:START/END -->
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import os
-import random
-import sys
-import urllib.error
-import urllib.request
-from dataclasses import dataclass
+import re
 from pathlib import Path
 from typing import Dict, List
 
 
 # ---------------------------------------------------------------------------
-# 5x7 Crisp Retro Pixel Font (zero external font dependencies)
+# 5x7 Crisp Retro Pixel Font
 # ---------------------------------------------------------------------------
 
 FONT_5X7: Dict[str, List[str]] = {
@@ -71,9 +69,10 @@ FONT_5X7: Dict[str, List[str]] = {
     ".": [".....", ".....", ".....", ".....", ".....", "..#..", "..#.."],
     "!": ["..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."],
     "/": ["....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."],
-    "%": ["##..#", "##.#.", "..#..", ".#...", "#..##", "#..##", "....."],
     "@": [".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".###."],
     ">": ["#....", ".#...", "..#..", "...#.", "..#..", ".#...", "#...."],
+    "(": ["...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."],
+    ")": [".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."],
     " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
 }
 
@@ -91,7 +90,6 @@ def render_pixel_text(
     clean = text.upper()
     char_step = (5 + letter_spacing) * scale
     total_w = max(0.0, len(clean) * char_step - letter_spacing * scale)
-
     if align == "center":
         start_x = x - total_w / 2.0
     elif align == "right":
@@ -162,7 +160,7 @@ def render_multicolor_sprite(
 
 
 # ---------------------------------------------------------------------------
-# 16-bit Pixel Art Sprites
+# 16-bit Sprites (Hero + 3 Unique Raid Bosses!)
 # ---------------------------------------------------------------------------
 
 HERO_DATA_MAGE = [
@@ -183,31 +181,16 @@ HERO_DATA_MAGE = [
     "..kdddkdddk..kd.",
     "..kkkk.kkkk..kk.",
 ]
-
 HERO_PALETTE_SNES = {
-    "k": "#090d1a",
-    "b": "#2563eb",
-    "p": "#7c3aed",
-    "g": "#facc15",
-    "s": "#fed7aa",
-    "e": "#0f172a",
-    "d": "#92400e",
-    "o": "#38bdf8",
-    "c": "#e0f2fe",
+    "k": "#090d1a", "b": "#2563eb", "p": "#7c3aed", "g": "#facc15",
+    "s": "#fed7aa", "e": "#0f172a", "d": "#92400e", "o": "#38bdf8", "c": "#e0f2fe",
 }
-
 HERO_PALETTE_GB = {
-    "k": "#0f380f",
-    "b": "#306230",
-    "p": "#0f380f",
-    "g": "#8bac0f",
-    "s": "#9bbc0f",
-    "e": "#0f380f",
-    "d": "#0f380f",
-    "o": "#306230",
-    "c": "#9bbc0f",
+    "k": "#0f380f", "b": "#306230", "p": "#0f380f", "g": "#8bac0f",
+    "s": "#9bbc0f", "e": "#0f380f", "d": "#0f380f", "o": "#306230", "c": "#9bbc0f",
 }
 
+# Boss 1: NULL DRAGON (20x16)
 BOSS_NULL_DRAGON = [
     "....kk......kk..kk..",
     "...kggk....krrkkrrk.",
@@ -226,65 +209,77 @@ BOSS_NULL_DRAGON = [
     "...kkk...kggk...kkk.",
     ".........kkkk.......",
 ]
+DRAGON_PAL_SNES = {"k": "#090d1a", "r": "#e11d48", "g": "#fbbf24", "y": "#fde047", "w": "#f8fafc"}
 
-DRAGON_PALETTE_SNES = {
-    "k": "#090d1a",
-    "r": "#e11d48",
-    "g": "#fbbf24",
-    "y": "#fde047",
-    "w": "#f8fafc",
-}
-
-DRAGON_PALETTE_GB = {
-    "k": "#0f380f",
-    "r": "#306230",
-    "g": "#0f380f",
-    "y": "#8bac0f",
-    "w": "#9bbc0f",
-}
-
-SPELL_BOLT = [
-    "..oooo....",
-    ".occccooo.",
-    "ocwwwwccco",
-    "ocwwwwccco",
-    ".occccooo.",
-    "..oooo....",
+# Boss 2: LEGACY HYDRA (20x16, twin-headed emerald serpent boss)
+BOSS_LEGACY_HYDRA = [
+    "..kkk.......kkk.....",
+    ".kgggk.....kgggk....",
+    "kgyyggk...kgyyggk...",
+    "kgggggk...kgggggk...",
+    ".kkgggk....kkgggk...",
+    "...kggk......kggk...",
+    "...kgggk....kgggk...",
+    "....kgggk..kgggk....",
+    ".....kggggggggk.....",
+    "....kggyyyyggggkk...",
+    "...kgggyyyyggggggk..",
+    "...kggggyygggggggk..",
+    "....kgggggggggkkggk.",
+    "...kppk..kggggk.kk..",
+    "...kkk...kpppk......",
+    ".........kkkk.......",
 ]
-SPELL_PALETTE_SNES = {"o": "#06b6d4", "c": "#67e8f9", "w": "#ffffff"}
-SPELL_PALETTE_GB = {"o": "#0f380f", "c": "#306230", "w": "#9bbc0f"}
+HYDRA_PAL_SNES = {"k": "#090d1a", "g": "#10b981", "y": "#fde047", "p": "#a855f7"}
 
-BOSS_FIREBALL = [
-    "...rrr...",
-    ".rryyyrr.",
-    "rrywwwyrr",
-    "rrywwwyrr",
-    ".rryyyrr.",
-    "...rrr...",
-    "....r....",
+# Boss 3: PROD PHANTOM (20x16, hooded spectral glitch boss)
+BOSS_PROD_PHANTOM = [
+    "......kkkkkkkk......",
+    "....kkppppppppkk....",
+    "...kppppppppppppk...",
+    "..kppkkkkkkkkkkppk..",
+    "..kpkcccckkcccckpk..",
+    "..kpkcwwckkcwwckpk..",
+    "..kppkkkkkkkkkkppk..",
+    "...kppppppppppppk...",
+    "..kppkppppppppkppk..",
+    ".kppk.kppccppk.kppk.",
+    ".kpk..kppccppk..kpk.",
+    "..k...kppppppk...k..",
+    "......kppkkppk......",
+    ".....kppk..kppk.....",
+    "....kpk......kpk....",
+    ".....k........k.....",
 ]
-FIRE_PALETTE_SNES = {"r": "#f97316", "y": "#facc15", "w": "#fef9c3"}
-FIRE_PALETTE_GB = {"r": "#0f380f", "y": "#306230", "w": "#9bbc0f"}
+PHANTOM_PAL_SNES = {"k": "#090d1a", "p": "#7c3aed", "c": "#22d3ee", "w": "#ffffff"}
+
+BOSS_PAL_GB = {"k": "#0f380f", "r": "#306230", "g": "#306230", "p": "#306230", "y": "#8bac0f", "c": "#8bac0f", "w": "#9bbc0f"}
+
+BOSS_ROSTER = [
+    {"id": "dragon", "name": "NULL DRAGON", "level": 50, "max_hp": 250, "weakness": "sql-blast", "sprite": BOSS_NULL_DRAGON, "palette": DRAGON_PAL_SNES},
+    {"id": "hydra", "name": "LEGACY HYDRA", "level": 65, "max_hp": 320, "weakness": "refactor", "sprite": BOSS_LEGACY_HYDRA, "palette": HYDRA_PAL_SNES},
+    {"id": "phantom", "name": "PROD PHANTOM", "level": 80, "max_hp": 400, "weakness": "attack", "sprite": BOSS_PROD_PHANTOM, "palette": PHANTOM_PAL_SNES},
+]
+
+SPELL_BOLT = ["..oooo....", ".occccooo.", "ocwwwwccco", "ocwwwwccco", ".occccooo.", "..oooo...."]
+SPELL_PAL_SNES = {"o": "#06b6d4", "c": "#67e8f9", "w": "#ffffff"}
+SPELL_PAL_GB = {"o": "#0f380f", "c": "#306230", "w": "#9bbc0f"}
 
 IMPACT_BURST = [
-    ".....w.....",
-    "..y..w..y..",
-    "...y.w.y...",
-    "....ywy....",
-    ".yy.www.yy.",
-    "wwwwwwwwwww",
-    ".yy.www.yy.",
-    "....ywy....",
-    "...y.w.y...",
-    "..y..w..y..",
-    ".....w.....",
+    ".....w.....", "..y..w..y..", "...y.w.y...", "....ywy....",
+    ".yy.www.yy.", "wwwwwwwwwww", ".yy.www.yy.",
+    "....ywy....", "...y.w.y...", "..y..w..y..", ".....w.....",
 ]
-IMPACT_PALETTE_SNES = {"w": "#ffffff", "y": "#facc15"}
-IMPACT_PALETTE_GB = {"w": "#0f380f", "y": "#306230"}
+IMPACT_PAL_SNES = {"w": "#ffffff", "y": "#facc15"}
+IMPACT_PAL_GB = {"w": "#0f380f", "y": "#306230"}
+
+ICON_SWORD = [".....ww", "....www", "...www.", ".gwww..", "..gg...", ".dg.g..", "dd....."]
+ICON_PAL_SNES = {"w": "#e2e8f0", "g": "#facc15", "d": "#92400e"}
+ICON_PAL_GB = {"w": "#0f380f", "g": "#306230", "d": "#0f380f"}
 
 
 # ---------------------------------------------------------------------------
-# RPG UI Window & Bar Helpers
+# RPG UI Helpers & Stateful Game Engine
 # ---------------------------------------------------------------------------
 
 def render_rpg_window(x: float, y: float, w: float, h: float, mode: str = "dark") -> str:
@@ -294,432 +289,297 @@ def render_rpg_window(x: float, y: float, w: float, h: float, mode: str = "dark"
             f'<rect x="{x + 4}" y="{y + 4}" width="{w - 8}" height="{h - 8}" rx="2" fill="none" stroke="#306230" stroke-width="1.5"/>'
         )
     return (
-        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="url(#ffBoxGrad)" stroke="#e2e8f0" stroke-width="2.5"/>'
-        f'<rect x="{x + 3.5}" y="{y + 3.5}" width="{w - 7}" height="{h - 7}" rx="3.5" fill="none" stroke="#60a5fa" stroke-width="1" opacity="0.65"/>'
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="url(#raidBoxGrad)" stroke="#e2e8f0" stroke-width="2.5"/>'
+        f'<rect x="{x + 3.5}" y="{y + 3.5}" width="{w - 7}" height="{h - 7}" rx="3.5" fill="none" stroke="#a78bfa" stroke-width="1" opacity="0.65"/>'
     )
 
 
-def render_stat_bar(
-    x: float,
-    y: float,
-    w: float,
-    h: float,
-    ratio: float,
-    fill_color: str,
-    bg_color: str,
-    border_color: str,
-    bar_class: str = "",
-) -> str:
+def render_stat_bar(x: float, y: float, w: float, h: float, ratio: float, fill_color: str, bg_color: str, border_color: str) -> str:
     clamped = max(0.0, min(1.0, ratio))
     inner_w = max(0.0, (w - 4) * clamped)
-    cls_attr = f' class="{bar_class}"' if bar_class else ""
     return (
         f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{bg_color}" stroke="{border_color}" stroke-width="1.5" shape-rendering="crispEdges"/>'
-        f'<rect x="{x + 2}" y="{y + 2}" width="{inner_w:.1f}" height="{h - 4}" fill="{fill_color}"{cls_attr} shape-rendering="crispEdges"/>'
+        f'<rect x="{x + 2}" y="{y + 2}" width="{inner_w:.1f}" height="{h - 4}" fill="{fill_color}" shape-rendering="crispEdges"/>'
     )
 
 
-# ---------------------------------------------------------------------------
-# GitHub GraphQL Data Fetcher
-# ---------------------------------------------------------------------------
-
-@dataclass
-class HeroStats:
-    username: str
-    hero_class: str
-    commits: int
-    repos: int
-    streak: int
-    level: int
-    xp_ratio: float
-    recent_grid: List[List[int]]  # 26 cols x 7 rows (0..4)
-
-
-def level_from_github_enum(level_str: str, count: int) -> int:
-    mapping = {
-        "NONE": 0,
-        "FIRST_QUARTILE": 1,
-        "SECOND_QUARTILE": 2,
-        "THIRD_QUARTILE": 3,
-        "FOURTH_QUARTILE": 4,
-    }
-    if level_str in mapping:
-        return mapping[level_str]
-    if count <= 0:
-        return 0
-    if count <= 2:
-        return 1
-    if count <= 5:
-        return 2
-    if count <= 10:
-        return 3
-    return 4
+DEFAULT_STATE = {
+    "stage": 1,
+    "boss_id": "dragon",
+    "boss_name": "NULL DRAGON",
+    "boss_level": 50,
+    "boss_hp": 212,
+    "boss_max_hp": 250,
+    "party_buff_atk": 10,
+    "bosses_slain": 0,
+    "total_turns": 1,
+    "last_actor": "Edmagno",
+    "recent_party": ["Edmagno"],
+    "battle_log": [
+        "@EDMAGNO USED SQL BLAST! (-38 HP CRIT!)",
+        "A WILD NULL DRAGON APPEARED! (250 HP)",
+        "JOIN THE PARTY: CLICK AN ACTION BELOW!",
+    ],
+    "hall_of_fame": [
+        {"user": "Edmagno", "damage": 38, "kills": 0},
+    ],
+}
 
 
-def compute_longest_streak(flat_counts: List[int]) -> int:
-    best = 0
-    cur = 0
-    for c in flat_counts:
-        if c > 0:
-            cur += 1
-            best = max(best, cur)
-        else:
-            cur = 0
-    return best
+def get_boss_def(state: Dict) -> Dict:
+    boss_id = state.get("boss_id", "dragon")
+    for b in BOSS_ROSTER:
+        if b["id"] == boss_id:
+            return b
+    return BOSS_ROSTER[(int(state.get("stage", 1)) - 1) % len(BOSS_ROSTER)]
 
 
-def fetch_github_stats(username: str, token: str, hero_class: str = "DATA MAGE") -> HeroStats:
-    query = """
-    query($login: String!) {
-      user(login: $login) {
-        repositories(privacy: PUBLIC) {
-          totalCount
-        }
-        contributionsCollection {
-          contributionCalendar {
-            totalContributions
-            weeks {
-              contributionDays {
-                contributionCount
-                contributionLevel
-                weekday
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-    payload = json.dumps({"query": query, "variables": {"login": username}}).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.github.com/graphql",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "github-rpg-hero-battle/1.0",
-        },
-        method="POST",
-    )
+def apply_action(state: Dict, action: str, actor: str) -> str:
+    clean_actor = re.sub(r"[^A-Za-z0-9_-]", "", actor.strip().lstrip("@"))[:14] or "adventurer"
+    turn_num = int(state.get("total_turns", 0)) + 1
+    state["total_turns"] = turn_num
 
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"GitHub GraphQL HTTP {e.code}: {err_body}") from e
+    seed_str = f"{clean_actor}:{action}:{state['boss_hp']}:{state['stage']}:{turn_num}"
+    roll = int(hashlib.sha256(seed_str.encode()).hexdigest()[:8], 16) % 100
+    buff = int(state.get("party_buff_atk", 0))
+    boss_def = get_boss_def(state)
 
-    if "errors" in body:
-        raise RuntimeError(f"GitHub GraphQL errors: {body['errors']}")
+    if action == "coffee":
+        gain = 10 + (roll % 8)
+        state["party_buff_atk"] = min(35, buff + gain)
+        log_line = f"@{clean_actor.upper()} USED COFFEE BUFF! (+{gain} PARTY ATK)"
+        comment = (
+            f"☕ **@{clean_actor}** serviu café para a party!\n\n"
+            f"- **Buff ativo da Party:** `+{state['party_buff_atk']} ATK`\n"
+            f"- **Boss atual:** `{state['boss_name']}` (`{state['boss_hp']} / {state['boss_max_hp']} HP`)\n\n"
+            f"Volte ao [perfil](https://github.com/Edmagno) para ver o arena atualizado!"
+        )
+    else:
+        base_map = {"attack": 22, "sql-blast": 27, "refactor": 25}
+        label_map = {"attack": "SWORD SLASH", "sql-blast": "SQL BLAST", "refactor": "REFACTOR"}
+        base = base_map.get(action, 20)
+        is_weak = action == boss_def["weakness"]
+        is_crit = roll < 26
+        dmg = base + (roll % 12) + buff
+        if is_weak:
+            dmg += 8
+        if is_crit:
+            dmg = int(dmg * 1.35)
 
-    user_node = body.get("data", {}).get("user")
-    if not user_node:
-        raise RuntimeError(f"GitHub user '{username}' not found.")
+        state["party_buff_atk"] = max(0, buff - 5)
+        state["boss_hp"] = max(0, int(state["boss_hp"]) - dmg)
+        tag = " CRIT!" if is_crit else (" SUPER!" if is_weak else "")
+        move_name = label_map.get(action, "ATTACK")
+        log_line = f"@{clean_actor.upper()} USED {move_name}! (-{dmg} HP{tag})"
 
-    repos = int(user_node["repositories"]["totalCount"])
-    cal = user_node["contributionsCollection"]["contributionCalendar"]
-    commits = int(cal["totalContributions"])
-    weeks = cal["weeks"]
+        comment = (
+            f"⚔️ **@{clean_actor}** usou **{move_name}** e causou **-{dmg} HP**{tag} em **{state['boss_name']}**!\n\n"
+            f"- **HP restante:** `{state['boss_hp']} / {state['boss_max_hp']} HP`"
+        )
 
-    flat_counts = [int(d["contributionCount"]) for w in weeks for d in w["contributionDays"]]
-    streak = compute_longest_streak(flat_counts)
+        hof = {row["user"].lower(): row for row in state.get("hall_of_fame", [])}
+        entry = hof.get(clean_actor.lower(), {"user": clean_actor, "damage": 0, "kills": 0})
+        entry["user"] = clean_actor
+        entry["damage"] = int(entry["damage"]) + dmg
 
-    # Last 26 weeks (6 months) for the Commit Dungeon Mini-Map
-    recent_weeks = weeks[-26:]
-    recent_grid: List[List[int]] = []
-    for w in recent_weeks:
-        col = [0] * 7
-        for d in w["contributionDays"]:
-            wd = int(d["weekday"])
-            if 0 <= wd < 7:
-                col[wd] = level_from_github_enum(d.get("contributionLevel", ""), int(d["contributionCount"]))
-        recent_grid.append(col)
-    while len(recent_grid) < 26:
-        recent_grid.insert(0, [0] * 7)
+        if state["boss_hp"] == 0:
+            entry["kills"] = int(entry["kills"]) + 1
+            state["bosses_slain"] = int(state.get("bosses_slain", 0)) + 1
+            state["stage"] = int(state.get("stage", 1)) + 1
+            next_boss = BOSS_ROSTER[(state["stage"] - 1) % len(BOSS_ROSTER)]
+            state["boss_id"] = next_boss["id"]
+            state["boss_name"] = next_boss["name"]
+            state["boss_level"] = next_boss["level"]
+            state["boss_hp"] = next_boss["max_hp"]
+            state["boss_max_hp"] = next_boss["max_hp"]
+            log_line = f"@{clean_actor.upper()} SLAIN BOSS! NEXT: {next_boss['name']}!"
+            comment += (
+                f"\n\n🏆 **BOSS DERROTADO POR @{clean_actor}!**\n"
+                f"Um novo chefão surgiu no **Stage {state['stage']:02d}**: **{next_boss['name']} (LV.{next_boss['level']} · {next_boss['max_hp']} HP)**!"
+            )
 
-    # RPG Level & XP calculation
-    xp_per_level = 25
-    level = max(1, min(99, 5 + repos + commits // xp_per_level))
-    xp_ratio = max(0.18, (commits % xp_per_level) / float(xp_per_level))
+        comment += "\n\nVolte ao [perfil](https://github.com/Edmagno) para ver o dano aplicado ao vivo!"
+        hof[clean_actor.lower()] = entry
+        state["hall_of_fame"] = sorted(
+            hof.values(), key=lambda r: (int(r["kills"]), int(r["damage"])), reverse=True
+        )[:8]
 
-    return HeroStats(
-        username=username,
-        hero_class=hero_class,
-        commits=commits,
-        repos=repos,
-        streak=streak,
-        level=level,
-        xp_ratio=xp_ratio,
-        recent_grid=recent_grid,
-    )
+    state["last_actor"] = clean_actor
+    party = [u for u in state.get("recent_party", []) if u.lower() != clean_actor.lower()]
+    state["recent_party"] = ([clean_actor] + party)[:3]
+    state["battle_log"] = ([log_line] + state.get("battle_log", []))[:3]
+    return comment
 
 
-def build_demo_stats(username: str = "Edmagno", hero_class: str = "DATA MAGE") -> HeroStats:
-    rng = random.Random(77)
-    grid = [
-        [
-            0 if rng.random() < 0.35 else rng.choices([1, 2, 3, 4], weights=[40, 32, 18, 10])[0]
-            for _ in range(7)
-        ]
-        for _ in range(26)
+def update_readme_hof(readme_path: Path, state: Dict) -> None:
+    if not readme_path.exists():
+        return
+    content = readme_path.read_text(encoding="utf-8")
+    start_marker = "<!-- RPG-HOF:START -->"
+    end_marker = "<!-- RPG-HOF:END -->"
+    if start_marker not in content or end_marker not in content:
+        return
+
+    rows = [
+        f"**Stage {int(state.get('stage', 1)):02d}** · Boss atual: **`{state['boss_name']}`** (`{state['boss_hp']} / {state['boss_max_hp']} HP`) · Buff da Party: **`+{state.get('party_buff_atk', 0)} ATK`** · Bosses derrotados: **`{state.get('bosses_slain', 0)}`**",
+        "",
+        "| # | Aventureiro | Dano Total | Bosses Derrotados |",
+        "| :---: | :--- | :---: | :---: |",
     ]
-    return HeroStats(
-        username=username,
-        hero_class=hero_class,
-        commits=182,
-        repos=7,
-        streak=9,
-        level=19,
-        xp_ratio=0.72,
-        recent_grid=grid,
+    hof = state.get("hall_of_fame", [])
+    medals = ["🥇", "🥈", "🥉"]
+    for idx, entry in enumerate(hof[:5]):
+        rank = medals[idx] if idx < 3 else str(idx + 1)
+        user = entry["user"]
+        rows.append(f"| {rank} | [@{user}](https://github.com/{user}) | `{entry['damage']} HP` | `{entry['kills']}` |")
+
+    block = f"{start_marker}\n" + "\n".join(rows) + f"\n{end_marker}"
+    updated = re.sub(
+        rf"{re.escape(start_marker)}.*?{re.escape(end_marker)}",
+        block,
+        content,
+        flags=re.DOTALL,
     )
+    readme_path.write_text(updated, encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
-# SVG Builder
+# SVG Builder (Dark SNES 16-bit & Light Game Boy)
 # ---------------------------------------------------------------------------
 
-def build_hero_battle_svg(stats: HeroStats, mode: str = "dark") -> str:
+def build_boss_raid_svg(state: Dict, mode: str = "dark") -> str:
     is_light = mode == "light"
     w, h = 880, 340
+    boss_def = get_boss_def(state)
 
     if is_light:
         bg_top, bg_bot = "#9bbc0f", "#8bac0f"
         floor_fill, floor_line = "#8bac0f", "#306230"
-        plat_fill, plat_stroke = "#8bac0f", "#0f380f"
         txt_main, txt_sub, txt_accent, txt_shadow = "#0f380f", "#306230", "#0f380f", ""
-        hp_hero_col, mp_col, xp_col, hp_boss_col = "#0f380f", "#306230", "#0f380f", "#0f380f"
+        hp_boss_col, buff_col = "#0f380f", "#306230"
         bar_bg, bar_border = "#9bbc0f", "#0f380f"
-        shield_col, crit_col = "#0f380f", "#0f380f"
-        hero_pal, dragon_pal = HERO_PALETTE_GB, DRAGON_PALETTE_GB
-        spell_pal, fire_pal, impact_pal = SPELL_PALETTE_GB, FIRE_PALETTE_GB, IMPACT_PALETTE_GB
-        map_cols = ["#8bac0f", "#4e7a27", "#306230", "#1d4b1d", "#0f380f"]
+        hero_pal, boss_pal = HERO_PALETTE_GB, BOSS_PAL_GB
+        spell_pal, impact_pal, icon_pal = SPELL_PAL_GB, IMPACT_PAL_GB, ICON_PAL_GB
     else:
-        bg_top, bg_bot = "#0b1026", "#171f3e"
-        floor_fill, floor_line = "#131a33", "#26335e"
-        plat_fill, plat_stroke = "#1d274b", "#38bdf8"
-        txt_main, txt_sub, txt_accent, txt_shadow = "#f8fafc", "#93c5fd", "#facc15", "#090d1a"
-        hp_hero_col, mp_col, xp_col, hp_boss_col = "#22c55e", "#38bdf8", "#facc15", "#f43f5e"
-        bar_bg, bar_border = "#090d1a", "#cbd5e1"
-        shield_col, crit_col = "#38bdf8", "#facc15"
-        hero_pal, dragon_pal = HERO_PALETTE_SNES, DRAGON_PALETTE_SNES
-        spell_pal, fire_pal, impact_pal = SPELL_PALETTE_SNES, FIRE_PALETTE_SNES, IMPACT_PALETTE_SNES
-        map_cols = ["#172554", "#15803d", "#22c55e", "#38bdf8", "#facc15"]
+        bg_top, bg_bot = "#14091f", "#1e1035"
+        floor_fill, floor_line = "#1b1030", "#4c1d95"
+        txt_main, txt_sub, txt_accent, txt_shadow = "#f8fafc", "#c4b5fd", "#facc15", "#090612"
+        hp_boss_col, buff_col = "#f43f5e", "#38bdf8"
+        bar_bg, bar_border = "#090612", "#e2e8f0"
+        hero_pal, boss_pal = HERO_PALETTE_SNES, boss_def["palette"]
+        spell_pal, impact_pal, icon_pal = SPELL_PAL_SNES, IMPACT_PAL_SNES, ICON_PAL_SNES
 
-    dur = 7.6
-    crit_dmg = 32 + stats.level * 2
+    hp = int(state["boss_hp"])
+    max_hp = max(1, int(state["boss_max_hp"]))
+    hp_ratio = hp / max_hp
+    stage = int(state.get("stage", 1))
+    slain = int(state.get("bosses_slain", 0))
+    buff = int(state.get("party_buff_atk", 0))
+    boss_name = str(state["boss_name"])
+    boss_lv = int(state["boss_level"])
+    party = state.get("recent_party", ["Edmagno"])[:3]
+    logs = state.get("battle_log", ["A WILD BOSS APPEARED!"])[:3]
 
+    dur = 5.2
     css = f"""
-    .hero-anim {{ animation: heroAct {dur}s linear infinite; }}
-    @keyframes heroAct {{
-      0%   {{ transform: translate(0px, 0px); }}
-      14%  {{ transform: translate(0px, -2px); }}
-      20%  {{ transform: translate(30px, -3px); }}
-      30%  {{ transform: translate(30px, -1px); }}
-      38%  {{ transform: translate(0px, 0px); }}
-      66%  {{ transform: translate(0px, -2px); }}
-      70%  {{ transform: translate(-6px, 0px); }}
-      76%  {{ transform: translate(0px, 0px); }}
-      100% {{ transform: translate(0px, 0px); }}
+    .raid-hero {{ animation: raidHero {dur}s linear infinite; }}
+    @keyframes raidHero {{
+      0%, 100% {{ transform: translate(0px, 0px); }}
+      20% {{ transform: translate(22px, -3px); }}
+      32% {{ transform: translate(22px, -1px); }}
+      44% {{ transform: translate(0px, 0px); }}
+      72% {{ transform: translate(0px, -2px); }}
     }}
-
-    .boss-anim {{ animation: bossAct {dur}s linear infinite; }}
-    @keyframes bossAct {{
-      0%   {{ transform: translate(0px, 0px); opacity: 1; }}
-      16%  {{ transform: translate(0px, -4px); opacity: 1; }}
-      35%  {{ transform: translate(0px, 0px); opacity: 1; }}
-      37%  {{ transform: translate(10px, -2px); opacity: 0.35; }}
-      39%  {{ transform: translate(-4px, 0px); opacity: 1; }}
-      41%  {{ transform: translate(8px, -2px); opacity: 0.35; }}
-      44%  {{ transform: translate(0px, 0px); opacity: 1; }}
-      58%  {{ transform: translate(-18px, -3px); opacity: 1; }}
-      66%  {{ transform: translate(0px, 0px); opacity: 1; }}
-      84%  {{ transform: translate(0px, -4px); opacity: 1; }}
-      100% {{ transform: translate(0px, 0px); opacity: 1; }}
+    .raid-boss {{ animation: raidBoss {dur}s linear infinite; }}
+    @keyframes raidBoss {{
+      0%, 100% {{ transform: translate(0px, 0px); opacity: 1; }}
+      38% {{ transform: translate(0px, -5px); opacity: 1; }}
+      42% {{ transform: translate(9px, -2px); opacity: 0.4; }}
+      46% {{ transform: translate(-3px, 0px); opacity: 1; }}
+      50% {{ transform: translate(6px, -2px); opacity: 0.45; }}
+      54% {{ transform: translate(0px, 0px); opacity: 1; }}
     }}
-
-    .spell-shot {{ animation: spellFly {dur}s linear infinite; }}
-    @keyframes spellFly {{
-      0%   {{ transform: translate(234px, 152px); opacity: 0; }}
-      22%  {{ transform: translate(234px, 152px); opacity: 0; }}
-      24%  {{ transform: translate(244px, 152px); opacity: 1; }}
-      35%  {{ transform: translate(620px, 148px); opacity: 1; }}
-      36%  {{ transform: translate(626px, 148px); opacity: 0; }}
-      100% {{ transform: translate(626px, 148px); opacity: 0; }}
+    .raid-bolt {{ animation: raidBolt {dur}s linear infinite; }}
+    @keyframes raidBolt {{
+      0%, 24% {{ transform: translate(328px, 162px); opacity: 0; }}
+      26% {{ transform: translate(334px, 162px); opacity: 1; }}
+      40% {{ transform: translate(612px, 158px); opacity: 1; }}
+      42%, 100% {{ transform: translate(618px, 158px); opacity: 0; }}
     }}
-
-    .impact-fx {{ animation: impactPop {dur}s linear infinite; }}
-    @keyframes impactPop {{
-      0%, 34% {{ transform: translate(650px, 148px) scale(0.5); opacity: 0; }}
-      36%     {{ transform: translate(650px, 148px) scale(1.15); opacity: 1; }}
-      43%     {{ transform: translate(650px, 148px) scale(1.3); opacity: 0.9; }}
-      46%     {{ transform: translate(650px, 148px) scale(1.0); opacity: 0; }}
-      100%    {{ transform: translate(650px, 148px) scale(1.0); opacity: 0; }}
+    .raid-boom {{ animation: raidBoom {dur}s linear infinite; }}
+    @keyframes raidBoom {{
+      0%, 39% {{ transform: translate(640px, 156px) scale(0.6); opacity: 0; }}
+      42% {{ transform: translate(640px, 156px) scale(1.2); opacity: 1; }}
+      52% {{ transform: translate(640px, 156px) scale(1.3); opacity: 0.85; }}
+      56%, 100% {{ transform: translate(640px, 156px) scale(1); opacity: 0; }}
     }}
-
-    .dmg-float {{ animation: dmgRise {dur}s ease-out infinite; }}
-    @keyframes dmgRise {{
-      0%, 35% {{ transform: translate(0px, 10px); opacity: 0; }}
-      37%     {{ transform: translate(0px, 0px); opacity: 1; }}
-      52%     {{ transform: translate(0px, -22px); opacity: 1; }}
-      57%     {{ transform: translate(0px, -28px); opacity: 0; }}
-      100%    {{ transform: translate(0px, -28px); opacity: 0; }}
-    }}
-
-    .boss-hp-drop {{
-      transform-box: fill-box;
-      transform-origin: left center;
-      animation: hpDrop {dur}s linear infinite;
-    }}
-    @keyframes hpDrop {{
-      0%, 36% {{ transform: scaleX(1.0); }}
-      44%, 92% {{ transform: scaleX(0.44); }}
-      100%    {{ transform: scaleX(1.0); }}
-    }}
-
-    .fire-shot {{ animation: fireFly {dur}s linear infinite; }}
-    @keyframes fireFly {{
-      0%, 58% {{ transform: translate(612px, 152px); opacity: 0; }}
-      60%     {{ transform: translate(604px, 152px); opacity: 1; }}
-      69%     {{ transform: translate(244px, 152px); opacity: 1; }}
-      70%     {{ transform: translate(236px, 152px); opacity: 0; }}
-      100%    {{ transform: translate(236px, 152px); opacity: 0; }}
-    }}
-
-    .shield-fx {{ animation: shieldFlash {dur}s linear infinite; }}
-    @keyframes shieldFlash {{
-      0%, 66% {{ opacity: 0; }}
-      68%, 78% {{ opacity: 0.92; }}
-      82%, 100% {{ opacity: 0; }}
-    }}
-
-    .dlg-1 {{ animation: dlg1 {dur}s steps(1, end) infinite; }}
-    @keyframes dlg1 {{ 0% {{ opacity: 1; }} 36% {{ opacity: 0; }} 100% {{ opacity: 0; }} }}
-    .dlg-2 {{ animation: dlg2 {dur}s steps(1, end) infinite; }}
-    @keyframes dlg2 {{ 0% {{ opacity: 0; }} 36% {{ opacity: 1; }} 68% {{ opacity: 0; }} 100% {{ opacity: 0; }} }}
-    .dlg-3 {{ animation: dlg3 {dur}s steps(1, end) infinite; }}
-    @keyframes dlg3 {{ 0% {{ opacity: 0; }} 68% {{ opacity: 1; }} 100% {{ opacity: 1; }} }}
-
-    .blink {{ animation: blink 0.9s steps(2, end) infinite; }}
+    .blink {{ animation: blink 0.95s steps(2, end) infinite; }}
     @keyframes blink {{ 0% {{ opacity: 1; }} 100% {{ opacity: 0; }} }}
     """
 
-    bg_elems: List[str] = [f'<rect width="{w}" height="{h}" rx="12" fill="url(#skyGrad)"/>']
-    if not is_light:
-        rng_s = random.Random(16)
-        stars = "".join(
-            f'<rect x="{rng_s.uniform(14, w - 14):.1f}" y="{rng_s.uniform(12, 130):.1f}" '
-            f'width="{1.5 if i % 3 else 2.2}" height="{1.5 if i % 3 else 2.2}" '
-            f'fill="#94a3b8" opacity="{0.35 if i % 2 else 0.7}"/>'
-            for i in range(44)
-        )
-        bg_elems.append(f'<g shape-rendering="crispEdges">{stars}</g>')
-        bg_elems.append(
-            '<path d="M0 140 H60 V115 H78 V126 H94 V115 H112 V140 H320 V120 H340 V140 H540 V110 H560 V124 H578 V110 H598 V140 H880 V224 H0 Z" '
-            'fill="#111730" opacity="0.75"/>'
-        )
-    bg_elems.append(f'<rect x="0" y="168" width="{w}" height="62" fill="{floor_fill}"/>')
-    bg_elems.append(f'<line x1="0" y1="168" x2="{w}" y2="168" stroke="{floor_line}" stroke-width="2"/>')
-    for gx in range(40, w, 80):
-        bg_elems.append(f'<line x1="{gx}" y1="168" x2="{gx - 35}" y2="230" stroke="{floor_line}" stroke-width="1" opacity="0.45"/>')
+    bg_elems = [
+        f'<rect width="{w}" height="{h}" rx="12" fill="url(#raidSky)"/>',
+        f'<rect x="0" y="178" width="{w}" height="52" fill="{floor_fill}"/>',
+        f'<line x1="0" y1="178" x2="{w}" y2="178" stroke="{floor_line}" stroke-width="2"/>',
+        f'<ellipse cx="290" cy="206" rx="56" ry="11" fill="{floor_fill}" stroke="{buff_col}" stroke-width="2" opacity="0.8"/>',
+        f'<ellipse cx="668" cy="204" rx="84" ry="15" fill="{floor_fill}" stroke="{hp_boss_col}" stroke-width="2" opacity="0.85"/>',
+    ]
 
-    bg_elems.append(
-        f'<ellipse cx="196" cy="200" rx="64" ry="13" fill="{plat_fill}" stroke="{plat_stroke}" stroke-width="2" opacity="0.85"/>'
-        f'<ellipse cx="672" cy="199" rx="78" ry="15" fill="{plat_fill}" stroke="{plat_stroke}" stroke-width="2" opacity="0.85"/>'
+    top_bar = [
+        render_rpg_window(16, 12, 848, 38, mode=mode),
+        render_multicolor_sprite(ICON_SWORD, icon_pal, pixel_size=2.6, x=30, y=22),
+        render_pixel_text("COMMUNITY BOSS RAID", 56, 25, 1.65, txt_accent, shadow=txt_shadow),
+        render_pixel_text(f"STAGE {stage:02d}", 440, 25, 1.65, txt_main, align="center", shadow=txt_shadow),
+        render_pixel_text(f"BOSSES SLAIN: {slain:02d}", 846, 25, 1.5, txt_sub, align="right", shadow=txt_shadow),
+    ]
+
+    party_lines = "".join(
+        render_pixel_text(f"> @{u[:11]}", 32, 88 + idx * 18, 1.3, txt_main if idx == 0 else txt_sub, shadow=txt_shadow)
+        for idx, u in enumerate(party)
     )
-
-    hp_ratio = min(1.0, 0.72 + stats.streak * 0.03)
-    mp_ratio = min(1.0, 0.55 + stats.repos * 0.05)
-
-    hero_box = [
-        render_rpg_window(18, 16, 286, 86, mode=mode),
-        render_pixel_text(stats.username[:13], 32, 27, 1.8, txt_main, shadow=txt_shadow),
-        render_pixel_text(f"LV.{stats.level:02d}", 290, 27, 1.8, txt_accent, align="right", shadow=txt_shadow),
-        render_pixel_text(stats.hero_class, 32, 45, 1.2, txt_sub, shadow=txt_shadow),
-        render_pixel_text("HP", 32, 60, 1.2, txt_main),
-        render_stat_bar(52, 59, 96, 10, hp_ratio, hp_hero_col, bar_bg, bar_border),
-        render_pixel_text("MP", 162, 60, 1.2, txt_main),
-        render_stat_bar(182, 59, 106, 10, mp_ratio, mp_col, bar_bg, bar_border),
-        render_pixel_text("XP", 32, 77, 1.2, txt_accent),
-        render_stat_bar(52, 76, 176, 10, stats.xp_ratio, xp_col, bar_bg, bar_border),
-        render_pixel_text(f"{int(stats.xp_ratio * 100)}%", 290, 77, 1.2, txt_sub, align="right"),
+    party_box = [
+        render_rpg_window(18, 60, 198, 118, mode=mode),
+        render_pixel_text("ACTIVE PARTY", 32, 70, 1.35, txt_accent, shadow=txt_shadow),
+        party_lines,
+        render_pixel_text(f"BUFF: +{buff:02d} ATK", 32, 152, 1.25, buff_col, shadow=txt_shadow),
     ]
 
+    hp_bar_x, hp_bar_y, hp_bar_w, hp_bar_h = 468, 94, 376, 16
+    seg_ticks = "".join(
+        f'<line x1="{hp_bar_x + (hp_bar_w * k / 10):.1f}" y1="{hp_bar_y + 2}" '
+        f'x2="{hp_bar_x + (hp_bar_w * k / 10):.1f}" y2="{hp_bar_y + hp_bar_h - 2}" '
+        f'stroke="{bar_bg}" stroke-width="1.5" opacity="0.65"/>'
+        for k in range(1, 10)
+    )
     boss_box = [
-        render_rpg_window(574, 16, 288, 72, mode=mode),
-        render_pixel_text("NULL DRAGON", 588, 27, 1.8, txt_main, shadow=txt_shadow),
-        render_pixel_text("LV.42", 848, 27, 1.8, hp_boss_col if not is_light else txt_main, align="right", shadow=txt_shadow),
-        render_pixel_text("HP", 588, 48, 1.3, txt_main),
-        render_stat_bar(612, 46, 236, 12, 1.0, hp_boss_col, bar_bg, bar_border, bar_class="boss-hp-drop"),
-        render_pixel_text("WEAKNESS: CLEAN SQL", 588, 66, 1.15, txt_sub),
+        render_rpg_window(452, 60, 410, 62, mode=mode),
+        render_pixel_text(f"{boss_name}  LV.{boss_lv}", 468, 71, 1.65, txt_main, shadow=txt_shadow),
+        render_pixel_text(f"{hp} / {max_hp} HP", 846, 72, 1.45, txt_accent, align="right", shadow=txt_shadow),
+        render_stat_bar(hp_bar_x, hp_bar_y, hp_bar_w, hp_bar_h, hp_ratio, hp_boss_col, bar_bg, bar_border),
+        seg_ticks,
     ]
 
-    hero_sprite = render_multicolor_sprite(HERO_DATA_MAGE, hero_pal, pixel_size=4.5, x=158, y=126)
-    boss_sprite = render_multicolor_sprite(BOSS_NULL_DRAGON, dragon_pal, pixel_size=5.0, x=620, y=116)
-    spell_sprite = render_multicolor_sprite(SPELL_BOLT, spell_pal, pixel_size=3.4, x=0, y=0, centered=True)
-    fire_sprite = render_multicolor_sprite(BOSS_FIREBALL, fire_pal, pixel_size=3.2, x=0, y=0, centered=True)
-    impact_sprite = render_multicolor_sprite(IMPACT_BURST, impact_pal, pixel_size=3.8, x=0, y=0, centered=True)
+    hero_sprite = render_multicolor_sprite(HERO_DATA_MAGE, hero_pal, pixel_size=4.4, x=254, y=134)
+    boss_sprite = render_multicolor_sprite(boss_def["sprite"], boss_pal, pixel_size=5.0, x=614, y=126)
+    bolt_sprite = render_multicolor_sprite(SPELL_BOLT, spell_pal, pixel_size=3.2, x=0, y=0, centered=True)
+    boom_sprite = render_multicolor_sprite(IMPACT_BURST, impact_pal, pixel_size=3.6, x=0, y=0, centered=True)
 
-    combat_layer = [
-        f'<g class="hero-anim">{hero_sprite}</g>',
-        f'<g class="boss-anim">{boss_sprite}</g>',
-        f'<g class="spell-shot">{spell_sprite}</g>',
-        f'<g class="fire-shot">{fire_sprite}</g>',
-        f'<g class="impact-fx">{impact_sprite}</g>',
-        f'<g class="dmg-float">{render_pixel_text(f"-{crit_dmg} CRIT!", 668, 102, 2.0, crit_col, align="center", shadow=txt_shadow)}</g>',
-        (
-            f'<g class="shield-fx">'
-            f'<path d="M234 128 C252 142, 252 178, 234 194" fill="none" stroke="{shield_col}" stroke-width="4" stroke-dasharray="6 3"/>'
-            f'{render_pixel_text("BLOCKED!", 196, 112, 1.4, shield_col, align="center", shadow=txt_shadow)}'
-            f'</g>'
-        ),
+    arena_sprites = [
+        f'<g class="raid-hero">{hero_sprite}</g>',
+        f'<g class="raid-boss">{boss_sprite}</g>',
+        f'<g class="raid-bolt">{bolt_sprite}</g>',
+        f'<g class="raid-boom">{boom_sprite}</g>',
     ]
 
-    dlg_box = [
-        render_rpg_window(16, 224, 514, 102, mode=mode),
-        (
-            f'<g class="dlg-1">'
-            f'{render_pixel_text(f"> {stats.username[:12]} CASTED SQL BLAST!", 34, 244, 1.75, txt_main, shadow=txt_shadow)}'
-            f'{render_pixel_text("> CHANNELING ANALYTICS PIPELINE...", 34, 272, 1.45, txt_sub, shadow=txt_shadow)}'
-            f'{render_pixel_text("TURN 01 // AUTO-SYNCED WITH GITHUB", 34, 300, 1.15, txt_accent)}'
-            f'</g>'
-        ),
-        (
-            f'<g class="dlg-2">'
-            f'{render_pixel_text(f"> CRITICAL HIT! -{crit_dmg} DMG TO BOSS!", 34, 244, 1.75, txt_accent, shadow=txt_shadow)}'
-            f'{render_pixel_text("> IT WAS SUPER EFFECTIVE!", 34, 272, 1.45, txt_main, shadow=txt_shadow)}'
-            f'{render_pixel_text("NULL DRAGON ARMOR SHATTERED!", 34, 300, 1.15, txt_sub)}'
-            f'</g>'
-        ),
-        (
-            f'<g class="dlg-3">'
-            f'{render_pixel_text("> BLOCKED COUNTER WITH CLEAN CODE!", 34, 244, 1.75, txt_main, shadow=txt_shadow)}'
-            f'{render_pixel_text(f"> COMMITS: {stats.commits:03d}  REPOS: {stats.repos:02d}  STREAK: {stats.streak:02d}D", 34, 272, 1.45, txt_accent, shadow=txt_shadow)}'
-            f'{render_pixel_text(f"+{max(20, stats.commits * 4)} XP GAINED // NEXT TURN READY", 34, 300, 1.15, txt_sub)}'
-            f'</g>'
-        ),
-        f'<polygon points="504,306 516,306 510,314" fill="{txt_accent}" class="blink"/>',
-    ]
+    log_elems = []
+    for idx, line in enumerate(logs):
+        col = txt_accent if idx == 0 else (txt_main if idx == 1 else txt_sub)
+        log_elems.append(render_pixel_text(f"> {line[:48]}", 34, 245 + idx * 20, 1.35, col, shadow=txt_shadow))
 
-    map_rects: List[str] = []
-    mx0, my0 = 688, 254
-    for col_idx, col_vals in enumerate(stats.recent_grid[:26]):
-        for row_idx, lvl in enumerate(col_vals[:7]):
-            map_rects.append(
-                f'<rect x="{mx0 + col_idx * 6}" y="{my0 + row_idx * 8}" width="4.5" height="6" '
-                f'fill="{map_cols[lvl]}" shape-rendering="crispEdges"/>'
-            )
-
-    cmd_box = [
-        render_rpg_window(540, 224, 324, 102, mode=mode),
-        f'<g class="blink">{render_pixel_text(">", 554, 241, 1.5, txt_accent)}</g>',
-        render_pixel_text("SQL BLAST", 568, 241, 1.45, txt_main, shadow=txt_shadow),
-        render_pixel_text("REFACTOR", 568, 261, 1.45, txt_sub),
-        render_pixel_text("DEPLOY", 568, 281, 1.45, txt_sub),
-        render_pixel_text("COFFEE", 568, 301, 1.45, txt_sub),
-        f'<line x1="676" y1="236" x2="676" y2="314" stroke="{bar_border}" stroke-width="1.5" opacity="0.4"/>',
-        render_pixel_text("COMMIT DUNGEON MAP", 688, 239, 1.15, txt_accent),
-        f'<g>{"".join(map_rects)}</g>',
+    log_box = [
+        render_rpg_window(16, 228, 848, 100, mode=mode),
+        "".join(log_elems),
+        f'<g class="blink">{render_pixel_text("YOUR TURN! CLICK AN ACTION BELOW", 846, 307, 1.25, buff_col, align="right")}</g>',
     ]
 
     scanline_opacity = "0.06" if is_light else "0.14"
@@ -727,27 +587,27 @@ def build_hero_battle_svg(stats: HeroStats, mode: str = "dark") -> str:
 
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
-        f'role="img" aria-label="RPG Hero Battle — {stats.username}">'
+        f'role="img" aria-label="Community RPG Boss Raid — {boss_name}">'
         f'<style>{css}</style>'
         f'<defs>'
-        f'<linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">'
+        f'<linearGradient id="raidSky" x1="0" y1="0" x2="0" y2="1">'
         f'<stop offset="0%" stop-color="{bg_top}"/><stop offset="100%" stop-color="{bg_bot}"/>'
         f'</linearGradient>'
-        f'<linearGradient id="ffBoxGrad" x1="0" y1="0" x2="0" y2="1">'
-        f'<stop offset="0%" stop-color="#173885"/><stop offset="100%" stop-color="#071333"/>'
+        f'<linearGradient id="raidBoxGrad" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#2e1065"/><stop offset="100%" stop-color="#110726"/>'
         f'</linearGradient>'
         f'<pattern id="scan" width="4" height="3" patternUnits="userSpaceOnUse">'
         f'<rect width="4" height="1" fill="{scanline_color}" fill-opacity="{scanline_opacity}"/>'
         f'</pattern>'
-        f'<clipPath id="frameClip"><rect width="{w}" height="{h}" rx="12"/></clipPath>'
+        f'<clipPath id="raidClip"><rect width="{w}" height="{h}" rx="12"/></clipPath>'
         f'</defs>'
-        f'<g clip-path="url(#frameClip)">'
+        f'<g clip-path="url(#raidClip)">'
         f'{"".join(bg_elems)}'
-        f'{"".join(hero_box)}'
+        f'{"".join(top_bar)}'
+        f'{"".join(party_box)}'
         f'{"".join(boss_box)}'
-        f'{"".join(combat_layer)}'
-        f'{"".join(dlg_box)}'
-        f'{"".join(cmd_box)}'
+        f'{"".join(arena_sprites)}'
+        f'{"".join(log_box)}'
         f'<rect width="{w}" height="{h}" fill="url(#scan)" pointer-events="none"/>'
         f'</g>'
         f'<rect x="1" y="1" width="{w - 2}" height="{h - 2}" rx="12" fill="none" stroke="{bar_border}" stroke-width="2" opacity="0.7"/>'
@@ -756,33 +616,42 @@ def build_hero_battle_svg(stats: HeroStats, mode: str = "dark") -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate 16-bit RPG Hero Battle SVGs from GitHub stats.")
-    parser.add_argument("--username", default=os.environ.get("GITHUB_USERNAME", ""))
-    parser.add_argument("--hero-class", default=os.environ.get("HERO_CLASS", "DATA MAGE"))
+    parser = argparse.ArgumentParser(description="Interactive GitHub RPG Boss Raid Engine.")
+    parser.add_argument("--state", default="boss_state.json")
     parser.add_argument("--out-dir", default="dist")
-    parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--readme", default="")
+    parser.add_argument("--action", default="")
+    parser.add_argument("--actor", default="Edmagno")
+    parser.add_argument("--comment-file", default="")
     args = parser.parse_args()
 
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    username = args.username.strip() or os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip() or "Edmagno"
-
-    if args.demo or not token:
-        if not args.demo:
-            print("No GITHUB_TOKEN found — generating with demo stats.", file=sys.stderr)
-        stats = build_demo_stats(username=username, hero_class=args.hero_class)
+    state_path = Path(args.state)
+    if state_path.exists():
+        state = json.loads(state_path.read_text(encoding="utf-8"))
     else:
-        print(f"Fetching GitHub stats for @{username}...")
-        stats = fetch_github_stats(username=username, token=token, hero_class=args.hero_class)
+        state = json.loads(json.dumps(DEFAULT_STATE))
+
+    action = args.action.strip().lower()
+    if action in ("attack", "sql-blast", "refactor", "coffee"):
+        comment = apply_action(state, action, args.actor)
+        print(comment)
+        if args.comment_file:
+            Path(args.comment_file).write_text(comment, encoding="utf-8")
+
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     for mode in ("dark", "light"):
-        svg = build_hero_battle_svg(stats, mode=mode)
-        path = out_dir / f"rpg-hero-{mode}.svg"
+        svg = build_boss_raid_svg(state, mode=mode)
+        path = out_dir / f"rpg-boss-{mode}.svg"
         path.write_text(svg, encoding="utf-8")
         print(f"Generated {path} ({len(svg) / 1024:.1f} KB)")
 
-    print(f"Stats: @{stats.username} | LV.{stats.level} | commits={stats.commits} | repos={stats.repos} | streak={stats.streak}d")
+    if args.readme:
+        update_readme_hof(Path(args.readme), state)
+
     return 0
 
 
