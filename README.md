@@ -41,11 +41,11 @@
 ### 🏆 Hall da Fama
 
 <!-- RPG-HOF:START -->
-**Stage 01** · Boss atual: **`NULL DRAGON`** (`212 / 250 HP`) · Buff da Party: **`+10 ATK`** · Bosses derrotados: **`0`**
+**Stage 01** · Boss atual: **`NULL DRAGON`** (`179 / 250 HP`) · Buff da Party: **`+5 ATK`** · Bosses derrotados: **`0`**
 
 | # | Aventureiro | Dano Total | Bosses Derrotados |
 | :---: | :--- | :---: | :---: |
-| 🥇 | [@Edmagno](https://github.com/Edmagno) | `38 HP` | `0` |
+| 🥇 | [@Edmagno](https://github.com/Edmagno) | `71 HP` | `0` |
 <!-- RPG-HOF:END -->
 
 </div>
