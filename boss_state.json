@@ -1,0 +1,27 @@
+{
+  "stage": 1,
+  "boss_id": "dragon",
+  "boss_name": "NULL DRAGON",
+  "boss_level": 50,
+  "boss_hp": 179,
+  "boss_max_hp": 250,
+  "party_buff_atk": 5,
+  "bosses_slain": 0,
+  "total_turns": 2,
+  "last_actor": "Edmagno",
+  "recent_party": [
+    "Edmagno"
+  ],
+  "battle_log": [
+    "@EDMAGNO USED SWORD SLASH! (-33 HP)",
+    "@EDMAGNO USED SQL BLAST! (-38 HP CRIT!)",
+    "A WILD NULL DRAGON APPEARED! (250 HP)"
+  ],
+  "hall_of_fame": [
+    {
+      "user": "Edmagno",
+      "damage": 71,
+      "kills": 0
+    }
+  ]
+}
