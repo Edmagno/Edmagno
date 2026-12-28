@@ -1,0 +1,44 @@
+name: Generate RPG Hero Battle
+
+on:
+  schedule:
+    # Atualiza automaticamente todo dia às 03:00 UTC
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate 16-bit RPG Hero Battle SVGs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+          HERO_CLASS: "DATA MAGE"
+        run: python3 generate.py --out-dir dist
+
+      - name: Publish SVGs to output branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          TMP_DIR=$(mktemp -d)
+          cp dist/rpg-hero-dark.svg "$TMP_DIR/"
+          cp dist/rpg-hero-light.svg "$TMP_DIR/"
+
+          git checkout --orphan output
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p dist
+          cp "$TMP_DIR"/*.svg dist/
+          git add dist/rpg-hero-dark.svg dist/rpg-hero-light.svg
+          git commit -m "chore: update RPG hero battle SVGs"
+          git push -f origin output
