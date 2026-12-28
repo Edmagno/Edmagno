@@ -1,25 +1,18 @@
 #!/usr/bin/env python3
 """
-GitHub Commit Invaders — Retro Space Invaders SVG Generator
+GitHub RPG Hero Battle — 16-bit SNES & Game Boy SVG Generator
 
-Turns your real GitHub contribution calendar (52x7) into a playable-looking
-animated retro Space Invaders arcade SVG (zero external dependencies).
-
-Generates two matching themes for GitHub Dark / Light mode:
-  - commit-invaders-dark.svg   (80s Arcade CRT Neon + Scanlines + Starfield)
-  - commit-invaders-light.svg  (Classic Game Boy 4-Shade Green + Bezel + LED)
-
-Usage:
-  python generate.py --demo --username octocat
-  GITHUB_TOKEN=xxx GITHUB_USERNAME=seu-user python generate.py
+Fetches your real GitHub stats (commits, public repos, streak, last 26 weeks
+contribution grid) via GitHub GraphQL API and renders an animated turn-based
+16-bit RPG battle scene (zero external dependencies):
+  - dist/rpg-hero-dark.svg   (SNES Final Fantasy / Chrono Trigger style)
+  - dist/rpg-hero-light.svg  (Game Boy / Pokémon DMG 4-shade style)
 """
 
 from __future__ import annotations
 
 import argparse
-import datetime
 import json
-import math
 import os
 import random
 import sys
@@ -27,11 +20,11 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List
 
 
 # ---------------------------------------------------------------------------
-# 5x7 Pixel Bitmap Font (Zero external font dependencies — crisp on GitHub)
+# 5x7 Crisp Retro Pixel Font (zero external font dependencies)
 # ---------------------------------------------------------------------------
 
 FONT_5X7: Dict[str, List[str]] = {
@@ -73,11 +66,14 @@ FONT_5X7: Dict[str, List[str]] = {
     "9": [".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."],
     ":": [".....", "..#..", "..#..", ".....", "..#..", "..#..", "....."],
     "-": [".....", ".....", ".....", "#####", ".....", ".....", "....."],
+    "+": [".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."],
     "_": [".....", ".....", ".....", ".....", ".....", ".....", "#####"],
     ".": [".....", ".....", ".....", ".....", ".....", "..#..", "..#.."],
     "!": ["..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."],
     "/": ["....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."],
+    "%": ["##..#", "##.#.", "..#..", ".#...", "#..##", "#..##", "....."],
     "@": [".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".###."],
+    ">": ["#....", ".#...", "..#..", "...#.", "..#..", ".#...", "#...."],
     " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
 }
 
@@ -90,8 +86,8 @@ def render_pixel_text(
     fill: str,
     align: str = "left",
     letter_spacing: int = 1,
+    shadow: str = "",
 ) -> str:
-    """Render crisp 8-bit bitmap text as merged horizontal <rect> elements."""
     clean = text.upper()
     char_step = (5 + letter_spacing) * scale
     total_w = max(0.0, len(clean) * char_step - letter_spacing * scale)
@@ -103,274 +99,240 @@ def render_pixel_text(
     else:
         start_x = x
 
-    rects: List[str] = []
-    for idx, ch in enumerate(clean):
-        glyph = FONT_5X7.get(ch, FONT_5X7[" "])
-        gx = start_x + idx * char_step
-        for r, row_str in enumerate(glyph):
-            c = 0
-            while c < len(row_str):
-                if row_str[c] == "#":
-                    run_start = c
-                    while c < len(row_str) and row_str[c] == "#":
+    def build_rects(dx: float, dy: float) -> str:
+        rects: List[str] = []
+        for idx, ch in enumerate(clean):
+            glyph = FONT_5X7.get(ch, FONT_5X7[" "])
+            gx = start_x + dx + idx * char_step
+            for r, row_str in enumerate(glyph):
+                c = 0
+                while c < len(row_str):
+                    if row_str[c] == "#":
+                        start = c
+                        while c < len(row_str) and row_str[c] == "#":
+                            c += 1
+                        rects.append(
+                            f'<rect x="{gx + start * scale:.2f}" y="{y + dy + r * scale:.2f}" '
+                            f'width="{(c - start) * scale:.2f}" height="{scale:.2f}"/>'
+                        )
+                    else:
                         c += 1
-                    run_len = c - run_start
-                    rx = gx + run_start * scale
-                    ry = y + r * scale
-                    rw = run_len * scale
-                    rects.append(
-                        f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{scale:.2f}"/>'
-                    )
-                else:
-                    c += 1
+        return "".join(rects)
 
-    if not rects:
-        return ""
-    return f'<g fill="{fill}" shape-rendering="crispEdges">{"".join(rects)}</g>'
+    out = ""
+    if shadow:
+        out += f'<g fill="{shadow}" shape-rendering="crispEdges">{build_rects(scale * 0.75, scale * 0.75)}</g>'
+    out += f'<g fill="{fill}" shape-rendering="crispEdges">{build_rects(0.0, 0.0)}</g>'
+    return out
 
 
-# ---------------------------------------------------------------------------
-# Crisp Pixel-Art Sprites (centered or top-left anchored, merged by row runs)
-# ---------------------------------------------------------------------------
-
-# Level 1: Scout / Octopus (9x8)
-SPRITE_ALIEN_1 = [
-    "...###...",
-    ".#######.",
-    "#########",
-    "##..#..##",
-    "#########",
-    "..##.##..",
-    ".##...##.",
-    "##.....##",
-]
-
-# Level 2: Classic Crab Invader (11x8)
-SPRITE_ALIEN_2 = [
-    "..#.....#..",
-    "...#...#...",
-    "..#######..",
-    ".##.###.##.",
-    "###########",
-    "#.#######.#",
-    "#.#.....#.#",
-    "...##.##...",
-]
-
-# Level 3: Elite Squid Invader (11x8)
-SPRITE_ALIEN_3 = [
-    "....###....",
-    "..#######..",
-    ".#########.",
-    "###..#..###",
-    "###########",
-    "..###.###..",
-    ".##..#..##.",
-    "##.......##",
-]
-
-# Level 4: Commander Boss Invader with Crown/Horns (11x8)
-SPRITE_ALIEN_4 = [
-    "#...###...#",
-    "##.#####.##",
-    ".#########.",
-    "##.##.##.##",
-    "###########",
-    ".#########.",
-    "..#..#..#..",
-    ".#.......#.",
-]
-
-# Mystery UFO flying saucer (16x7)
-SPRITE_UFO = [
-    ".....######.....",
-    "...##########...",
-    "..############..",
-    ".##.##.##.##.##.",
-    "################",
-    "..###..##..###..",
-    "...#........#...",
-]
-
-# Player Laser Cannon (15x9)
-SPRITE_SHIP = [
-    ".......#.......",
-    "......###......",
-    "......###......",
-    ".#############.",
-    "###############",
-    "###############",
-    "###############",
-    "###############",
-    "##...#####...##",
-]
-
-# Mini Life Ship Icon (9x5)
-SPRITE_LIFE = [
-    "....#....",
-    "...###...",
-    ".#######.",
-    "#########",
-    "#########",
-]
-
-# Classic Pixel Explosion Burst (11x9)
-SPRITE_BOOM = [
-    "#....#....#",
-    ".#...#...#.",
-    "..#.....#..",
-    "...#...#...",
-    "##.......##",
-    "...#...#...",
-    "..#.....#..",
-    ".#...#...#.",
-    "#....#....#",
-]
-
-# Hit Spark for Boss Damage (9x7)
-SPRITE_SPARK = [
-    "....#....",
-    ".#..#..#.",
-    "..#...#..",
-    "###...###",
-    "..#...#..",
-    ".#..#..#.",
-    "....#....",
-]
-
-# Classic Pixel Defense Bunker (22x12)
-SPRITE_BUNKER = [
-    "....##############....",
-    "...################...",
-    "..##################..",
-    ".####################.",
-    "######################",
-    "######################",
-    "######################",
-    "######################",
-    "########......########",
-    "#######........#######",
-    "######..........######",
-    "######..........######",
-]
-
-
-def sprite_to_rects(
-    sprite: List[str],
-    pixel_size: float = 1.0,
-    centered: bool = True,
-    offset_x: float = 0.0,
-    offset_y: float = 0.0,
+def render_multicolor_sprite(
+    grid: List[str],
+    palette: Dict[str, str],
+    pixel_size: float = 4.0,
+    x: float = 0.0,
+    y: float = 0.0,
+    centered: bool = False,
 ) -> str:
-    """Convert an ASCII pixel art grid into compact run-length merged <rect>s."""
-    rows = len(sprite)
-    cols = len(sprite[0]) if rows else 0
-    ox = offset_x - (cols * pixel_size) / 2.0 if centered else offset_x
-    oy = offset_y - (rows * pixel_size) / 2.0 if centered else offset_y
+    rows = len(grid)
+    cols = len(grid[0]) if rows else 0
+    ox = x - (cols * pixel_size) / 2.0 if centered else x
+    oy = y - (rows * pixel_size) / 2.0 if centered else y
 
-    parts: List[str] = []
-    for r, line in enumerate(sprite):
+    by_color: Dict[str, List[str]] = {}
+    for r, line in enumerate(grid):
         c = 0
         while c < len(line):
-            if line[c] == "#":
+            ch = line[c]
+            if ch != "." and ch in palette:
                 start = c
-                while c < len(line) and line[c] == "#":
+                while c < len(line) and line[c] == ch:
                     c += 1
-                rx = ox + start * pixel_size
-                ry = oy + r * pixel_size
-                rw = (c - start) * pixel_size
-                parts.append(
-                    f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{pixel_size:.2f}"/>'
+                by_color.setdefault(palette[ch], []).append(
+                    f'<rect x="{ox + start * pixel_size:.2f}" y="{oy + r * pixel_size:.2f}" '
+                    f'width="{(c - start) * pixel_size:.2f}" height="{pixel_size:.2f}"/>'
                 )
             else:
                 c += 1
-    return "".join(parts)
+
+    return "".join(
+        f'<g fill="{color}" shape-rendering="crispEdges">{"".join(rects)}</g>'
+        for color, rects in by_color.items()
+    )
 
 
 # ---------------------------------------------------------------------------
-# Themes: Dark (80s Arcade CRT Neon) & Light (Classic Game Boy DMG)
+# 16-bit Pixel Art Sprites
 # ---------------------------------------------------------------------------
 
-THEMES = {
-    "dark": {
-        "mode": "dark",
-        "outer_bg": "#06080f",
-        "bezel_bg": "#0c101d",
-        "bezel_stroke": "#1e2a45",
-        "screen_bg": "#090d16",
-        "screen_border": "#00f5d4",
-        "hud_primary": "#00f5d4",
-        "hud_secondary": "#f8fafc",
-        "hud_accent": "#ffbe0b",
-        "divider": "#1e2b45",
-        "empty_dot": "#1a2338",
-        "alien_1": "#39ff14",   # Neon Arcade Green (Level 1)
-        "alien_2": "#00f5d4",   # Cyber Cyan (Level 2)
-        "alien_3": "#ff2e97",   # Synthwave Magenta (Level 3)
-        "alien_4": "#ffbe0b",   # Boss Gold (Level 4)
-        "ufo": "#ff3864",       # Classic Red/Pink Mystery UFO
-        "ship": "#38bdf8",      # Bright Arcade Cyan Ship
-        "laser": "#fff3b0",     # Hot Laser Beam
-        "boom": "#ff6b35",      # Fiery Pixel Explosion
-        "spark": "#ffffff",     # White Boss Hit Spark
-        "bunker": "#22c55e",    # Classic Arcade Shield Green
-        "ground": "#39ff14",
-        "star_1": "#334155",
-        "star_2": "#64748b",
-        "scanline_color": "#000000",
-        "scanline_opacity": "0.22",
-    },
-    "light": {
-        "mode": "light",
-        "outer_bg": "#d8dce0",
-        "bezel_bg": "#666e76",
-        "bezel_stroke": "#4b5259",
-        "screen_bg": "#9bbc0f",        # Classic DMG Lightest Green
-        "screen_border": "#0f380f",
-        "hud_primary": "#0f380f",      # Darkest DMG Green
-        "hud_secondary": "#0f380f",
-        "hud_accent": "#306230",
-        "divider": "#306230",
-        "empty_dot": "#8bac0f",        # DMG Mid-Light Green
-        "alien_1": "#4e7a27",          # DMG Soft-Dark Green (clear contrast on LCD)
-        "alien_2": "#306230",          # DMG Mid-Dark Green
-        "alien_3": "#1d4b1d",          # Deep DMG Green
-        "alien_4": "#0f380f",          # Darkest DMG Green (Boss)
-        "ufo": "#0f380f",
-        "ship": "#0f380f",
-        "laser": "#0f380f",
-        "boom": "#0f380f",
-        "spark": "#9bbc0f",
-        "bunker": "#306230",
-        "ground": "#0f380f",
-        "star_1": "#8bac0f",
-        "star_2": "#8bac0f",
-        "scanline_color": "#0f380f",
-        "scanline_opacity": "0.06",
-    },
+HERO_DATA_MAGE = [
+    ".....kkk........",
+    "....kbbbk.......",
+    "...kbbbbbk..ko..",
+    "..kbbbbbbbk.kco.",
+    ".kgggggggggk.ko.",
+    "..ksssssssk..kd.",
+    "..kskeekssk..kd.",
+    "..ksssssssk..kd.",
+    ".kppkbbbkppk.kd.",
+    "kppkbbgbbkppkkd.",
+    "kppkbbgbbksskkd.",
+    "kp.kbbbbbkk..kd.",
+    "...kbbkbbk...kd.",
+    "...kbbkbbk...kd.",
+    "..kdddkdddk..kd.",
+    "..kkkk.kkkk..kk.",
+]
+
+HERO_PALETTE_SNES = {
+    "k": "#090d1a",
+    "b": "#2563eb",
+    "p": "#7c3aed",
+    "g": "#facc15",
+    "s": "#fed7aa",
+    "e": "#0f172a",
+    "d": "#92400e",
+    "o": "#38bdf8",
+    "c": "#e0f2fe",
 }
 
+HERO_PALETTE_GB = {
+    "k": "#0f380f",
+    "b": "#306230",
+    "p": "#0f380f",
+    "g": "#8bac0f",
+    "s": "#9bbc0f",
+    "e": "#0f380f",
+    "d": "#0f380f",
+    "o": "#306230",
+    "c": "#9bbc0f",
+}
+
+BOSS_NULL_DRAGON = [
+    "....kk......kk..kk..",
+    "...kggk....krrkkrrk.",
+    "..krrrrk..krrrrrrrrk",
+    ".krrkkrrkkrrrrrrrrk.",
+    "krrkyykrrrrrrkkrrrk.",
+    "krrrrrrrrrrrk..krrk.",
+    ".kkkrrrrrrrk....kk..",
+    "...kwwkrrrrk........",
+    "....kkkryyrrkk......",
+    "......kryyyrrrk.....",
+    ".....krrryyrrrrkk...",
+    "....krrrrryrrrrrrk..",
+    "....krrkkrrrrkkrrk..",
+    "...kggk..krrk..kggk.",
+    "...kkk...kggk...kkk.",
+    ".........kkkk.......",
+]
+
+DRAGON_PALETTE_SNES = {
+    "k": "#090d1a",
+    "r": "#e11d48",
+    "g": "#fbbf24",
+    "y": "#fde047",
+    "w": "#f8fafc",
+}
+
+DRAGON_PALETTE_GB = {
+    "k": "#0f380f",
+    "r": "#306230",
+    "g": "#0f380f",
+    "y": "#8bac0f",
+    "w": "#9bbc0f",
+}
+
+SPELL_BOLT = [
+    "..oooo....",
+    ".occccooo.",
+    "ocwwwwccco",
+    "ocwwwwccco",
+    ".occccooo.",
+    "..oooo....",
+]
+SPELL_PALETTE_SNES = {"o": "#06b6d4", "c": "#67e8f9", "w": "#ffffff"}
+SPELL_PALETTE_GB = {"o": "#0f380f", "c": "#306230", "w": "#9bbc0f"}
+
+BOSS_FIREBALL = [
+    "...rrr...",
+    ".rryyyrr.",
+    "rrywwwyrr",
+    "rrywwwyrr",
+    ".rryyyrr.",
+    "...rrr...",
+    "....r....",
+]
+FIRE_PALETTE_SNES = {"r": "#f97316", "y": "#facc15", "w": "#fef9c3"}
+FIRE_PALETTE_GB = {"r": "#0f380f", "y": "#306230", "w": "#9bbc0f"}
+
+IMPACT_BURST = [
+    ".....w.....",
+    "..y..w..y..",
+    "...y.w.y...",
+    "....ywy....",
+    ".yy.www.yy.",
+    "wwwwwwwwwww",
+    ".yy.www.yy.",
+    "....ywy....",
+    "...y.w.y...",
+    "..y..w..y..",
+    ".....w.....",
+]
+IMPACT_PALETTE_SNES = {"w": "#ffffff", "y": "#facc15"}
+IMPACT_PALETTE_GB = {"w": "#0f380f", "y": "#306230"}
+
 
 # ---------------------------------------------------------------------------
-# GitHub GraphQL Data Fetching & Realistic Demo Calendar Generator
+# RPG UI Window & Bar Helpers
+# ---------------------------------------------------------------------------
+
+def render_rpg_window(x: float, y: float, w: float, h: float, mode: str = "dark") -> str:
+    if mode == "light":
+        return (
+            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="4" fill="#9bbc0f" stroke="#0f380f" stroke-width="3"/>'
+            f'<rect x="{x + 4}" y="{y + 4}" width="{w - 8}" height="{h - 8}" rx="2" fill="none" stroke="#306230" stroke-width="1.5"/>'
+        )
+    return (
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="url(#ffBoxGrad)" stroke="#e2e8f0" stroke-width="2.5"/>'
+        f'<rect x="{x + 3.5}" y="{y + 3.5}" width="{w - 7}" height="{h - 7}" rx="3.5" fill="none" stroke="#60a5fa" stroke-width="1" opacity="0.65"/>'
+    )
+
+
+def render_stat_bar(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    ratio: float,
+    fill_color: str,
+    bg_color: str,
+    border_color: str,
+    bar_class: str = "",
+) -> str:
+    clamped = max(0.0, min(1.0, ratio))
+    inner_w = max(0.0, (w - 4) * clamped)
+    cls_attr = f' class="{bar_class}"' if bar_class else ""
+    return (
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{bg_color}" stroke="{border_color}" stroke-width="1.5" shape-rendering="crispEdges"/>'
+        f'<rect x="{x + 2}" y="{y + 2}" width="{inner_w:.1f}" height="{h - 4}" fill="{fill_color}"{cls_attr} shape-rendering="crispEdges"/>'
+    )
+
+
+# ---------------------------------------------------------------------------
+# GitHub GraphQL Data Fetcher
 # ---------------------------------------------------------------------------
 
 @dataclass
-class DayCell:
-    col: int
-    row: int
-    date: str
-    count: int
-    level: int  # 0..4
-
-
-@dataclass
-class ContributionData:
+class HeroStats:
     username: str
-    total_commits: int
-    longest_streak: int
-    active_days: int
-    cells: List[DayCell]
+    hero_class: str
+    commits: int
+    repos: int
+    streak: int
+    level: int
+    xp_ratio: float
+    recent_grid: List[List[int]]  # 26 cols x 7 rows (0..4)
 
 
 def level_from_github_enum(level_str: str, count: int) -> int:
@@ -406,16 +368,18 @@ def compute_longest_streak(flat_counts: List[int]) -> int:
     return best
 
 
-def fetch_github_contributions(username: str, token: str) -> ContributionData:
+def fetch_github_stats(username: str, token: str, hero_class: str = "DATA MAGE") -> HeroStats:
     query = """
     query($login: String!) {
       user(login: $login) {
+        repositories(privacy: PUBLIC) {
+          totalCount
+        }
         contributionsCollection {
           contributionCalendar {
             totalContributions
             weeks {
               contributionDays {
-                date
                 contributionCount
                 contributionLevel
                 weekday
@@ -433,7 +397,7 @@ def fetch_github_contributions(username: str, token: str) -> ContributionData:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "User-Agent": "github-commit-invaders/1.0",
+            "User-Agent": "github-rpg-hero-battle/1.0",
         },
         method="POST",
     )
@@ -452,250 +416,62 @@ def fetch_github_contributions(username: str, token: str) -> ContributionData:
     if not user_node:
         raise RuntimeError(f"GitHub user '{username}' not found.")
 
+    repos = int(user_node["repositories"]["totalCount"])
     cal = user_node["contributionsCollection"]["contributionCalendar"]
-    weeks = cal["weeks"][-52:]  # Always keep at most 52 columns
+    commits = int(cal["totalContributions"])
+    weeks = cal["weeks"]
 
-    cells: List[DayCell] = []
-    flat_counts: List[int] = []
-    for col_idx, week in enumerate(weeks):
-        for day in week["contributionDays"]:
-            row_idx = int(day["weekday"])
-            count = int(day["contributionCount"])
-            lvl = level_from_github_enum(day.get("contributionLevel", ""), count)
-            cells.append(DayCell(col=col_idx, row=row_idx, date=day["date"], count=count, level=lvl))
-            flat_counts.append(count)
+    flat_counts = [int(d["contributionCount"]) for w in weeks for d in w["contributionDays"]]
+    streak = compute_longest_streak(flat_counts)
 
-    active_days = sum(1 for c in cells if c.count > 0)
-    return ContributionData(
+    # Last 26 weeks (6 months) for the Commit Dungeon Mini-Map
+    recent_weeks = weeks[-26:]
+    recent_grid: List[List[int]] = []
+    for w in recent_weeks:
+        col = [0] * 7
+        for d in w["contributionDays"]:
+            wd = int(d["weekday"])
+            if 0 <= wd < 7:
+                col[wd] = level_from_github_enum(d.get("contributionLevel", ""), int(d["contributionCount"]))
+        recent_grid.append(col)
+    while len(recent_grid) < 26:
+        recent_grid.insert(0, [0] * 7)
+
+    # RPG Level & XP calculation
+    xp_per_level = 25
+    level = max(1, min(99, 5 + repos + commits // xp_per_level))
+    xp_ratio = max(0.18, (commits % xp_per_level) / float(xp_per_level))
+
+    return HeroStats(
         username=username,
-        total_commits=int(cal["totalContributions"]),
-        longest_streak=compute_longest_streak(flat_counts),
-        active_days=active_days,
-        cells=cells,
+        hero_class=hero_class,
+        commits=commits,
+        repos=repos,
+        streak=streak,
+        level=level,
+        xp_ratio=xp_ratio,
+        recent_grid=recent_grid,
     )
 
 
-def generate_demo_contributions(username: str = "dev-retro", seed: int = 42) -> ContributionData:
-    """Create a realistic, visually pleasing 52x7 developer contribution calendar."""
-    rng = random.Random(seed)
-    today = datetime.date.today()
-    start_date = today - datetime.timedelta(days=52 * 7 - 1)
-
-    cells: List[DayCell] = []
-    flat_counts: List[int] = []
-    total = 0
-
-    for col in range(52):
-        # Create realistic sprints & quiet weeks
-        sprint_wave = 0.55 + 0.45 * math.sin(col * 0.35)
-        for row in range(7):
-            day_date = start_date + datetime.timedelta(days=col * 7 + row)
-            is_weekend = row in (0, 6)
-            base_prob = 0.28 if is_weekend else 0.64
-            prob = min(0.92, base_prob * (0.65 + 0.6 * sprint_wave))
-
-            if rng.random() < prob:
-                r = rng.random()
-                if r < 0.40:
-                    lvl, count = 1, rng.randint(1, 2)
-                elif r < 0.72:
-                    lvl, count = 2, rng.randint(3, 5)
-                elif r < 0.90:
-                    lvl, count = 3, rng.randint(6, 10)
-                else:
-                    lvl, count = 4, rng.randint(11, 22)
-            else:
-                lvl, count = 0, 0
-
-            cells.append(
-                DayCell(col=col, row=row, date=day_date.isoformat(), count=count, level=lvl)
-            )
-            flat_counts.append(count)
-            total += count
-
-    active_days = sum(1 for c in cells if c.count > 0)
-    return ContributionData(
+def build_demo_stats(username: str = "Edmagno", hero_class: str = "DATA MAGE") -> HeroStats:
+    rng = random.Random(77)
+    grid = [
+        [
+            0 if rng.random() < 0.35 else rng.choices([1, 2, 3, 4], weights=[40, 32, 18, 10])[0]
+            for _ in range(7)
+        ]
+        for _ in range(26)
+    ]
+    return HeroStats(
         username=username,
-        total_commits=total,
-        longest_streak=compute_longest_streak(flat_counts),
-        active_days=active_days,
-        cells=cells,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Space Invaders Arcade Simulation
-# ---------------------------------------------------------------------------
-
-@dataclass
-class ShotEvent:
-    col: int
-    row: int
-    x: float
-    y_target: float
-    t_fire: float
-    t_hit: float
-    lethal: bool
-    cell_key: Tuple[int, int]
-
-
-@dataclass
-class ShipKeyframe:
-    t: float
-    x: float
-
-
-@dataclass
-class SimulationResult:
-    duration: float
-    ship_keyframes: List[ShipKeyframe]
-    shots: List[ShotEvent]
-    death_times: Dict[Tuple[int, int], float]
-    damage_times: Dict[Tuple[int, int], float]
-
-
-def simulate_arcade_game(
-    cells: List[DayCell],
-    grid_x: float,
-    grid_y: float,
-    cell_w: float,
-    cell_h: float,
-    ship_y: float,
-) -> SimulationResult:
-    """
-    Simulate a natural Space Invaders player sweeping left->right and right->left,
-    clearing bottom-most invaders first. Level 4 Commanders require 2 hits!
-    """
-    # Group living invaders by column, ordered bottom-to-top (row 6 -> 0)
-    col_stacks: Dict[int, List[Tuple[DayCell, int]]] = {}
-    for cell in cells:
-        if cell.level > 0:
-            hp = 2 if cell.level == 4 else 1
-            col_stacks.setdefault(cell.col, []).append((cell, hp))
-
-    for col in col_stacks:
-        col_stacks[col].sort(key=lambda pair: pair[0].row, reverse=True)
-
-    # Plan target sequence: sweep alternating directions, clearing bottom invader per column
-    shot_plan: List[Tuple[DayCell, bool]] = []
-    direction = 1
-    while any(col_stacks.values()):
-        cols_order = range(0, 52) if direction == 1 else range(51, -1, -1)
-        for col in cols_order:
-            stack = col_stacks.get(col)
-            if not stack:
-                continue
-            cell, hp = stack[0]
-            if hp > 1:
-                # Commander Boss takes a first non-lethal hit, then quick follow-up kill shot!
-                shot_plan.append((cell, False))
-                shot_plan.append((cell, True))
-                stack.pop(0)
-            else:
-                shot_plan.append((cell, True))
-                stack.pop(0)
-        direction *= -1
-
-    # Handle edge case: zero commits in the year
-    if not shot_plan:
-        center_x = grid_x + 26 * cell_w
-        return SimulationResult(
-            duration=10.0,
-            ship_keyframes=[
-                ShipKeyframe(0.0, center_x - 80),
-                ShipKeyframe(5.0, center_x + 80),
-                ShipKeyframe(10.0, center_x - 80),
-            ],
-            shots=[],
-            death_times={},
-            damage_times={},
-        )
-
-    # Adaptive timing so the full wave plays smoothly in ~20s-28s regardless of commit count
-    num_shots = len(shot_plan)
-    target_play_time = max(14.0, min(26.0, 6.0 + num_shots * 0.11))
-
-    # Pre-calculate movement distances to allocate time proportionally
-    def col_center_x(c: int) -> float:
-        return grid_x + c * cell_w + cell_w / 2.0
-
-    start_x = col_center_x(shot_plan[0][0].col)
-    raw_steps: List[Tuple[DayCell, bool, float]] = []
-    prev_x = start_x
-    total_raw_weight = 0.0
-
-    for cell, lethal in shot_plan:
-        tx = col_center_x(cell.col)
-        dist = abs(tx - prev_x)
-        # Movement weight + fire dwell time
-        weight = 0.45 + (dist / cell_w) * 0.14
-        raw_steps.append((cell, lethal, weight))
-        total_raw_weight += weight
-        prev_x = tx
-
-    time_scale = target_play_time / max(total_raw_weight, 1.0)
-    flight_speed = 900.0  # px/sec laser velocity
-
-    t = 0.6  # Initial 0.6s intro beat before first shot
-    cur_x = start_x
-    ship_keyframes: List[ShipKeyframe] = [ShipKeyframe(0.0, cur_x)]
-    shots: List[ShotEvent] = []
-    death_times: Dict[Tuple[int, int], float] = {}
-    damage_times: Dict[Tuple[int, int], float] = {}
-
-    for cell, lethal, weight in raw_steps:
-        step_dt = weight * time_scale
-        tx = col_center_x(cell.col)
-        ty = grid_y + cell.row * cell_h + cell_h / 2.0
-
-        move_dt = step_dt * 0.68
-        dwell_dt = step_dt * 0.32
-
-        t_arrive = t + move_dt
-        ship_keyframes.append(ShipKeyframe(t_arrive, tx))
-        ship_keyframes.append(ShipKeyframe(t_arrive + dwell_dt, tx))
-
-        t_fire = t_arrive
-        flight_dt = max(0.09, min(0.24, (ship_y - ty) / flight_speed))
-        t_hit = t_fire + flight_dt
-
-        key = (cell.col, cell.row)
-        shots.append(
-            ShotEvent(
-                col=cell.col,
-                row=cell.row,
-                x=tx,
-                y_target=ty,
-                t_fire=t_fire,
-                t_hit=t_hit,
-                lethal=lethal,
-                cell_key=key,
-            )
-        )
-
-        if lethal:
-            death_times[key] = t_hit
-        else:
-            damage_times[key] = t_hit
-
-        cur_x = tx
-        t = t_arrive + dwell_dt
-
-    # Add Wave Clear celebration pause & return ship smoothly to start
-    last_hit = max(s.t_hit for s in shots)
-    wave_end = max(t, last_hit + 0.4)
-    duration = wave_end + 2.4
-
-    ship_keyframes.append(ShipKeyframe(wave_end + 0.4, cur_x))
-    ship_keyframes.append(ShipKeyframe(duration - 0.2, start_x))
-    ship_keyframes.append(ShipKeyframe(duration, start_x))
-
-    return SimulationResult(
-        duration=duration,
-        ship_keyframes=ship_keyframes,
-        shots=shots,
-        death_times=death_times,
-        damage_times=damage_times,
+        hero_class=hero_class,
+        commits=182,
+        repos=7,
+        streak=9,
+        level=19,
+        xp_ratio=0.72,
+        recent_grid=grid,
     )
 
 
@@ -703,504 +479,310 @@ def simulate_arcade_game(
 # SVG Builder
 # ---------------------------------------------------------------------------
 
-def pct(t: float, total: float) -> str:
-    val = max(0.0, min(100.0, (t / total) * 100.0))
-    return f"{val:.3f}%"
+def build_hero_battle_svg(stats: HeroStats, mode: str = "dark") -> str:
+    is_light = mode == "light"
+    w, h = 880, 340
 
-
-def apply_arcade_formation_if_sparse(cells: List[DayCell], min_active: int = 25) -> List[DayCell]:
-    """
-    If a public contribution calendar has very few active days (< min_active),
-    populate a classic symmetric Space Invaders formation so the arcade screen
-    never looks empty, while keeping real commit days highlighted as Bosses.
-    Once active_days >= min_active, uses 100% pure contribution calendar cells.
-    """
-    active = sum(1 for c in cells if c.level > 0)
-    if active >= min_active:
-        return cells
-
-    by_key = {(c.col, c.row): c for c in cells}
-    # Classic symmetric arcade formation across columns 8..43 (every 2nd col for crisp spacing)
-    formation_rows = {
-        1: 3,  # Top row: Elite Squids
-        2: 2,  # Upper-mid: Crabs
-        3: 2,  # Lower-mid: Crabs
-        4: 1,  # Frontline: Scouts
-    }
-    enriched: List[DayCell] = []
-    for col in range(52):
-        for row in range(7):
-            orig = by_key.get((col, row))
-            if orig and orig.level > 0:
-                # Elevate real commit days to Boss Commanders so they stand out!
-                enriched.append(
-                    DayCell(col=col, row=row, date=orig.date, count=orig.count, level=4)
-                )
-            elif 8 <= col <= 43 and col % 2 == 0 and row in formation_rows:
-                enriched.append(
-                    DayCell(
-                        col=col,
-                        row=row,
-                        date=orig.date if orig else "",
-                        count=0,
-                        level=formation_rows[row],
-                    )
-                )
-            elif orig:
-                enriched.append(orig)
-    return enriched
-
-
-def build_svg(data: ContributionData, theme_name: str = "dark", strict: bool = False) -> str:
-    th = THEMES[theme_name]
-    is_gameboy = theme_name == "light"
-    render_cells = data.cells if strict else apply_arcade_formation_if_sparse(data.cells)
-
-    width = 880
-    height = 296
-
-    # Screen bounds
-    if is_gameboy:
-        scr_x, scr_y, scr_w, scr_h = 68, 28, 780, 232
+    if is_light:
+        bg_top, bg_bot = "#9bbc0f", "#8bac0f"
+        floor_fill, floor_line = "#8bac0f", "#306230"
+        plat_fill, plat_stroke = "#8bac0f", "#0f380f"
+        txt_main, txt_sub, txt_accent, txt_shadow = "#0f380f", "#306230", "#0f380f", ""
+        hp_hero_col, mp_col, xp_col, hp_boss_col = "#0f380f", "#306230", "#0f380f", "#0f380f"
+        bar_bg, bar_border = "#9bbc0f", "#0f380f"
+        shield_col, crit_col = "#0f380f", "#0f380f"
+        hero_pal, dragon_pal = HERO_PALETTE_GB, DRAGON_PALETTE_GB
+        spell_pal, fire_pal, impact_pal = SPELL_PALETTE_GB, FIRE_PALETTE_GB, IMPACT_PALETTE_GB
+        map_cols = ["#8bac0f", "#4e7a27", "#306230", "#1d4b1d", "#0f380f"]
     else:
-        scr_x, scr_y, scr_w, scr_h = 18, 16, 844, 264
+        bg_top, bg_bot = "#0b1026", "#171f3e"
+        floor_fill, floor_line = "#131a33", "#26335e"
+        plat_fill, plat_stroke = "#1d274b", "#38bdf8"
+        txt_main, txt_sub, txt_accent, txt_shadow = "#f8fafc", "#93c5fd", "#facc15", "#090d1a"
+        hp_hero_col, mp_col, xp_col, hp_boss_col = "#22c55e", "#38bdf8", "#facc15", "#f43f5e"
+        bar_bg, bar_border = "#090d1a", "#cbd5e1"
+        shield_col, crit_col = "#38bdf8", "#facc15"
+        hero_pal, dragon_pal = HERO_PALETTE_SNES, DRAGON_PALETTE_SNES
+        spell_pal, fire_pal, impact_pal = SPELL_PALETTE_SNES, FIRE_PALETTE_SNES, IMPACT_PALETTE_SNES
+        map_cols = ["#172554", "#15803d", "#22c55e", "#38bdf8", "#facc15"]
 
-    # 52x7 Contribution Invaders Grid
-    cell_w = 14.0
-    cell_h = 15.0
-    grid_w = 52 * cell_w  # 728px
-    grid_x = scr_x + (scr_w - grid_w) / 2.0
-    grid_y = scr_y + 56.0
-    ship_y = scr_y + scr_h - 32.0
-    bunker_y = grid_y + 7 * cell_h + 11.0
+    dur = 7.6
+    crit_dmg = 32 + stats.level * 2
 
-    sim = simulate_arcade_game(
-        cells=render_cells,
-        grid_x=grid_x,
-        grid_y=grid_y,
-        cell_w=cell_w,
-        cell_h=cell_h,
-        ship_y=ship_y,
+    css = f"""
+    .hero-anim {{ animation: heroAct {dur}s linear infinite; }}
+    @keyframes heroAct {{
+      0%   {{ transform: translate(0px, 0px); }}
+      14%  {{ transform: translate(0px, -2px); }}
+      20%  {{ transform: translate(30px, -3px); }}
+      30%  {{ transform: translate(30px, -1px); }}
+      38%  {{ transform: translate(0px, 0px); }}
+      66%  {{ transform: translate(0px, -2px); }}
+      70%  {{ transform: translate(-6px, 0px); }}
+      76%  {{ transform: translate(0px, 0px); }}
+      100% {{ transform: translate(0px, 0px); }}
+    }}
+
+    .boss-anim {{ animation: bossAct {dur}s linear infinite; }}
+    @keyframes bossAct {{
+      0%   {{ transform: translate(0px, 0px); opacity: 1; }}
+      16%  {{ transform: translate(0px, -4px); opacity: 1; }}
+      35%  {{ transform: translate(0px, 0px); opacity: 1; }}
+      37%  {{ transform: translate(10px, -2px); opacity: 0.35; }}
+      39%  {{ transform: translate(-4px, 0px); opacity: 1; }}
+      41%  {{ transform: translate(8px, -2px); opacity: 0.35; }}
+      44%  {{ transform: translate(0px, 0px); opacity: 1; }}
+      58%  {{ transform: translate(-18px, -3px); opacity: 1; }}
+      66%  {{ transform: translate(0px, 0px); opacity: 1; }}
+      84%  {{ transform: translate(0px, -4px); opacity: 1; }}
+      100% {{ transform: translate(0px, 0px); opacity: 1; }}
+    }}
+
+    .spell-shot {{ animation: spellFly {dur}s linear infinite; }}
+    @keyframes spellFly {{
+      0%   {{ transform: translate(234px, 152px); opacity: 0; }}
+      22%  {{ transform: translate(234px, 152px); opacity: 0; }}
+      24%  {{ transform: translate(244px, 152px); opacity: 1; }}
+      35%  {{ transform: translate(620px, 148px); opacity: 1; }}
+      36%  {{ transform: translate(626px, 148px); opacity: 0; }}
+      100% {{ transform: translate(626px, 148px); opacity: 0; }}
+    }}
+
+    .impact-fx {{ animation: impactPop {dur}s linear infinite; }}
+    @keyframes impactPop {{
+      0%, 34% {{ transform: translate(650px, 148px) scale(0.5); opacity: 0; }}
+      36%     {{ transform: translate(650px, 148px) scale(1.15); opacity: 1; }}
+      43%     {{ transform: translate(650px, 148px) scale(1.3); opacity: 0.9; }}
+      46%     {{ transform: translate(650px, 148px) scale(1.0); opacity: 0; }}
+      100%    {{ transform: translate(650px, 148px) scale(1.0); opacity: 0; }}
+    }}
+
+    .dmg-float {{ animation: dmgRise {dur}s ease-out infinite; }}
+    @keyframes dmgRise {{
+      0%, 35% {{ transform: translate(0px, 10px); opacity: 0; }}
+      37%     {{ transform: translate(0px, 0px); opacity: 1; }}
+      52%     {{ transform: translate(0px, -22px); opacity: 1; }}
+      57%     {{ transform: translate(0px, -28px); opacity: 0; }}
+      100%    {{ transform: translate(0px, -28px); opacity: 0; }}
+    }}
+
+    .boss-hp-drop {{
+      transform-box: fill-box;
+      transform-origin: left center;
+      animation: hpDrop {dur}s linear infinite;
+    }}
+    @keyframes hpDrop {{
+      0%, 36% {{ transform: scaleX(1.0); }}
+      44%, 92% {{ transform: scaleX(0.44); }}
+      100%    {{ transform: scaleX(1.0); }}
+    }}
+
+    .fire-shot {{ animation: fireFly {dur}s linear infinite; }}
+    @keyframes fireFly {{
+      0%, 58% {{ transform: translate(612px, 152px); opacity: 0; }}
+      60%     {{ transform: translate(604px, 152px); opacity: 1; }}
+      69%     {{ transform: translate(244px, 152px); opacity: 1; }}
+      70%     {{ transform: translate(236px, 152px); opacity: 0; }}
+      100%    {{ transform: translate(236px, 152px); opacity: 0; }}
+    }}
+
+    .shield-fx {{ animation: shieldFlash {dur}s linear infinite; }}
+    @keyframes shieldFlash {{
+      0%, 66% {{ opacity: 0; }}
+      68%, 78% {{ opacity: 0.92; }}
+      82%, 100% {{ opacity: 0; }}
+    }}
+
+    .dlg-1 {{ animation: dlg1 {dur}s steps(1, end) infinite; }}
+    @keyframes dlg1 {{ 0% {{ opacity: 1; }} 36% {{ opacity: 0; }} 100% {{ opacity: 0; }} }}
+    .dlg-2 {{ animation: dlg2 {dur}s steps(1, end) infinite; }}
+    @keyframes dlg2 {{ 0% {{ opacity: 0; }} 36% {{ opacity: 1; }} 68% {{ opacity: 0; }} 100% {{ opacity: 0; }} }}
+    .dlg-3 {{ animation: dlg3 {dur}s steps(1, end) infinite; }}
+    @keyframes dlg3 {{ 0% {{ opacity: 0; }} 68% {{ opacity: 1; }} 100% {{ opacity: 1; }} }}
+
+    .blink {{ animation: blink 0.9s steps(2, end) infinite; }}
+    @keyframes blink {{ 0% {{ opacity: 1; }} 100% {{ opacity: 0; }} }}
+    """
+
+    bg_elems: List[str] = [f'<rect width="{w}" height="{h}" rx="12" fill="url(#skyGrad)"/>']
+    if not is_light:
+        rng_s = random.Random(16)
+        stars = "".join(
+            f'<rect x="{rng_s.uniform(14, w - 14):.1f}" y="{rng_s.uniform(12, 130):.1f}" '
+            f'width="{1.5 if i % 3 else 2.2}" height="{1.5 if i % 3 else 2.2}" '
+            f'fill="#94a3b8" opacity="{0.35 if i % 2 else 0.7}"/>'
+            for i in range(44)
+        )
+        bg_elems.append(f'<g shape-rendering="crispEdges">{stars}</g>')
+        bg_elems.append(
+            '<path d="M0 140 H60 V115 H78 V126 H94 V115 H112 V140 H320 V120 H340 V140 H540 V110 H560 V124 H578 V110 H598 V140 H880 V224 H0 Z" '
+            'fill="#111730" opacity="0.75"/>'
+        )
+    bg_elems.append(f'<rect x="0" y="168" width="{w}" height="62" fill="{floor_fill}"/>')
+    bg_elems.append(f'<line x1="0" y1="168" x2="{w}" y2="168" stroke="{floor_line}" stroke-width="2"/>')
+    for gx in range(40, w, 80):
+        bg_elems.append(f'<line x1="{gx}" y1="168" x2="{gx - 35}" y2="230" stroke="{floor_line}" stroke-width="1" opacity="0.45"/>')
+
+    bg_elems.append(
+        f'<ellipse cx="196" cy="200" rx="64" ry="13" fill="{plat_fill}" stroke="{plat_stroke}" stroke-width="2" opacity="0.85"/>'
+        f'<ellipse cx="672" cy="199" rx="78" ry="15" fill="{plat_fill}" stroke="{plat_stroke}" stroke-width="2" opacity="0.85"/>'
     )
-    dur = sim.duration
 
-    # -----------------------------------------------------------------------
-    # Build CSS @keyframes
-    # -----------------------------------------------------------------------
-    css_rules: List[str] = [
-        f".fleet{{animation:fleetBob 1.1s steps(2,end) infinite;}}",
-        "@keyframes fleetBob{0%{transform:translateY(0px)}100%{transform:translateY(-1.5px)}}",
-        ".blink{animation:blink 1.2s steps(2,end) infinite;}",
-        "@keyframes blink{0%{opacity:1}100%{opacity:0}}",
-        f".ufo{{animation:ufoFly {dur:.2f}s linear infinite;}}",
+    hp_ratio = min(1.0, 0.72 + stats.streak * 0.03)
+    mp_ratio = min(1.0, 0.55 + stats.repos * 0.05)
+
+    hero_box = [
+        render_rpg_window(18, 16, 286, 86, mode=mode),
+        render_pixel_text(stats.username[:13], 32, 27, 1.8, txt_main, shadow=txt_shadow),
+        render_pixel_text(f"LV.{stats.level:02d}", 290, 27, 1.8, txt_accent, align="right", shadow=txt_shadow),
+        render_pixel_text(stats.hero_class, 32, 45, 1.2, txt_sub, shadow=txt_shadow),
+        render_pixel_text("HP", 32, 60, 1.2, txt_main),
+        render_stat_bar(52, 59, 96, 10, hp_ratio, hp_hero_col, bar_bg, bar_border),
+        render_pixel_text("MP", 162, 60, 1.2, txt_main),
+        render_stat_bar(182, 59, 106, 10, mp_ratio, mp_col, bar_bg, bar_border),
+        render_pixel_text("XP", 32, 77, 1.2, txt_accent),
+        render_stat_bar(52, 76, 176, 10, stats.xp_ratio, xp_col, bar_bg, bar_border),
+        render_pixel_text(f"{int(stats.xp_ratio * 100)}%", 290, 77, 1.2, txt_sub, align="right"),
+    ]
+
+    boss_box = [
+        render_rpg_window(574, 16, 288, 72, mode=mode),
+        render_pixel_text("NULL DRAGON", 588, 27, 1.8, txt_main, shadow=txt_shadow),
+        render_pixel_text("LV.42", 848, 27, 1.8, hp_boss_col if not is_light else txt_main, align="right", shadow=txt_shadow),
+        render_pixel_text("HP", 588, 48, 1.3, txt_main),
+        render_stat_bar(612, 46, 236, 12, 1.0, hp_boss_col, bar_bg, bar_border, bar_class="boss-hp-drop"),
+        render_pixel_text("WEAKNESS: CLEAN SQL", 588, 66, 1.15, txt_sub),
+    ]
+
+    hero_sprite = render_multicolor_sprite(HERO_DATA_MAGE, hero_pal, pixel_size=4.5, x=158, y=126)
+    boss_sprite = render_multicolor_sprite(BOSS_NULL_DRAGON, dragon_pal, pixel_size=5.0, x=620, y=116)
+    spell_sprite = render_multicolor_sprite(SPELL_BOLT, spell_pal, pixel_size=3.4, x=0, y=0, centered=True)
+    fire_sprite = render_multicolor_sprite(BOSS_FIREBALL, fire_pal, pixel_size=3.2, x=0, y=0, centered=True)
+    impact_sprite = render_multicolor_sprite(IMPACT_BURST, impact_pal, pixel_size=3.8, x=0, y=0, centered=True)
+
+    combat_layer = [
+        f'<g class="hero-anim">{hero_sprite}</g>',
+        f'<g class="boss-anim">{boss_sprite}</g>',
+        f'<g class="spell-shot">{spell_sprite}</g>',
+        f'<g class="fire-shot">{fire_sprite}</g>',
+        f'<g class="impact-fx">{impact_sprite}</g>',
+        f'<g class="dmg-float">{render_pixel_text(f"-{crit_dmg} CRIT!", 668, 102, 2.0, crit_col, align="center", shadow=txt_shadow)}</g>',
         (
-            f"@keyframes ufoFly{{"
-            f"0%{{transform:translate({scr_x - 30:.1f}px,{scr_y + 42:.1f}px);opacity:0}}"
-            f"22%{{transform:translate({scr_x - 30:.1f}px,{scr_y + 42:.1f}px);opacity:0}}"
-            f"23%{{transform:translate({scr_x - 20:.1f}px,{scr_y + 42:.1f}px);opacity:1}}"
-            f"42%{{transform:translate({scr_x + scr_w + 20:.1f}px,{scr_y + 42:.1f}px);opacity:1}}"
-            f"43%{{transform:translate({scr_x + scr_w + 30:.1f}px,{scr_y + 42:.1f}px);opacity:0}}"
-            f"100%{{transform:translate({scr_x + scr_w + 30:.1f}px,{scr_y + 42:.1f}px);opacity:0}}}}"
+            f'<g class="shield-fx">'
+            f'<path d="M234 128 C252 142, 252 178, 234 194" fill="none" stroke="{shield_col}" stroke-width="4" stroke-dasharray="6 3"/>'
+            f'{render_pixel_text("BLOCKED!", 196, 112, 1.4, shield_col, align="center", shadow=txt_shadow)}'
+            f'</g>'
         ),
     ]
 
-    # Wave Clear banner timing (appears near end of loop)
-    clear_start = max(0.0, (dur - 2.1) / dur * 100.0)
-    clear_end = max(clear_start + 0.5, (dur - 0.35) / dur * 100.0)
-    css_rules.append(f".wave-clear{{animation:waveClear {dur:.2f}s linear infinite;}}")
-    css_rules.append(
-        f"@keyframes waveClear{{"
-        f"0%{{opacity:0}}"
-        f"{clear_start - 0.1:.3f}%{{opacity:0}}"
-        f"{clear_start:.3f}%{{opacity:1}}"
-        f"{clear_end:.3f}%{{opacity:1}}"
-        f"{clear_end + 0.1:.3f}%{{opacity:0}}"
-        f"100%{{opacity:0}}}}"
-    )
-
-    # Ship movement keyframes
-    ship_kf_parts: List[str] = []
-    last_p = -1.0
-    for kf in sim.ship_keyframes:
-        p = round(max(0.0, min(100.0, (kf.t / dur) * 100.0)), 3)
-        if p <= last_p and p < 100.0:
-            p = min(100.0, round(last_p + 0.01, 3))
-        last_p = p
-        ship_kf_parts.append(f"{p:.3f}%{{transform:translate({kf.x:.1f}px,{ship_y:.1f}px)}}")
-    css_rules.append(f".ship{{animation:shipMove {dur:.2f}s linear infinite;}}")
-    css_rules.append(f"@keyframes shipMove{{{''.join(ship_kf_parts)}}}")
-
-    # Invader disappearance (and boss hit flash) keyframes
-    for cell in render_cells:
-        if cell.level <= 0:
-            continue
-        key = (cell.col, cell.row)
-        t_die = sim.death_times.get(key)
-        if t_die is None:
-            continue
-        cls = f"a{cell.col}_{cell.row}"
-        p_die = max(0.1, min(98.5, (t_die / dur) * 100.0))
-        p_pre = max(0.05, p_die - 0.04)
-
-        dmg_part = ""
-        t_dmg = sim.damage_times.get(key)
-        if t_dmg is not None and t_dmg < t_die - 0.05:
-            p_d0 = max(0.05, (t_dmg / dur) * 100.0)
-            p_d1 = min(p_pre - 0.02, p_d0 + 0.35)
-            dmg_part = f"{p_d0 - 0.02:.3f}%{{opacity:1}}{p_d0:.3f}%{{opacity:0.25}}{p_d1:.3f}%{{opacity:1}}"
-
-        css_rules.append(f".{cls}{{animation:{cls} {dur:.2f}s linear infinite;}}")
-        css_rules.append(
-            f"@keyframes {cls}{{"
-            f"0%{{opacity:1}}{dmg_part}"
-            f"{p_pre:.3f}%{{opacity:1}}"
-            f"{p_die:.3f}%{{opacity:0}}"
-            f"99.2%{{opacity:0}}"
-            f"100%{{opacity:1}}}}"
-        )
-
-    # Pooled Laser Beams (10 reusable slots — keeps SVG compact & silky smooth)
-    NUM_LASERS = 10
-    laser_pools: List[List[ShotEvent]] = [[] for _ in range(NUM_LASERS)]
-    for i, shot in enumerate(sim.shots):
-        laser_pools[i % NUM_LASERS].append(shot)
-
-    for slot, pool_shots in enumerate(laser_pools):
-        if not pool_shots:
-            continue
-        kf_entries: List[str] = [f"0%{{transform:translate(-50px,-50px);opacity:0}}"]
-        last_pct = 0.0
-        for s in pool_shots:
-            p0 = (s.t_fire / dur) * 100.0
-            p1 = (s.t_hit / dur) * 100.0
-            p_pre = max(last_pct + 0.005, p0 - 0.02)
-            p_post = min(99.9, p1 + 0.02)
-            if p_pre >= p0:
-                p0 = p_pre + 0.005
-            if p1 <= p0:
-                p1 = p0 + 0.05
-            if p_post <= p1:
-                p_post = p1 + 0.01
-            last_pct = p_post
-
-            kf_entries.append(
-                f"{p_pre:.3f}%{{transform:translate({s.x:.1f}px,{ship_y - 6:.1f}px);opacity:0}}"
-                f"{p0:.3f}%{{transform:translate({s.x:.1f}px,{ship_y - 6:.1f}px);opacity:1}}"
-                f"{p1:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px);opacity:1}}"
-                f"{p_post:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px);opacity:0}}"
-            )
-        kf_entries.append("100%{transform:translate(-50px,-50px);opacity:0}")
-        css_rules.append(f".l{slot}{{animation:l{slot} {dur:.2f}s linear infinite;}}")
-        css_rules.append(f"@keyframes l{slot}{{{''.join(kf_entries)}}}")
-
-    # Pooled Pixel Explosions (10 reusable slots)
-    NUM_BOOMS = 10
-    lethal_shots = [s for s in sim.shots if s.lethal]
-    boom_pools: List[List[ShotEvent]] = [[] for _ in range(NUM_BOOMS)]
-    for i, shot in enumerate(lethal_shots):
-        boom_pools[i % NUM_BOOMS].append(shot)
-
-    for slot, pool_shots in enumerate(boom_pools):
-        if not pool_shots:
-            continue
-        kf_entries = ["0%{transform:translate(-50px,-50px);opacity:0}"]
-        last_pct = 0.0
-        for s in pool_shots:
-            p0 = (s.t_hit / dur) * 100.0
-            p1 = ((s.t_hit + 0.24) / dur) * 100.0
-            p_pre = max(last_pct + 0.005, p0 - 0.02)
-            p_post = min(99.9, p1 + 0.02)
-            if p0 <= p_pre:
-                p0 = p_pre + 0.005
-            if p1 <= p0:
-                p1 = p0 + 0.08
-            if p_post <= p1:
-                p_post = p1 + 0.01
-            last_pct = p_post
-
-            kf_entries.append(
-                f"{p_pre:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px) scale(0.75);opacity:0}}"
-                f"{p0:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px) scale(1);opacity:1}}"
-                f"{p1:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px) scale(1.18);opacity:0.85}}"
-                f"{p_post:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px) scale(1);opacity:0}}"
-            )
-        kf_entries.append("100%{transform:translate(-50px,-50px);opacity:0}")
-        css_rules.append(f".b{slot}{{animation:b{slot} {dur:.2f}s linear infinite;}}")
-        css_rules.append(f"@keyframes b{slot}{{{''.join(kf_entries)}}}")
-
-    # Pooled Boss Hit Sparks (6 reusable slots)
-    NUM_SPARKS = 6
-    non_lethal_shots = [s for s in sim.shots if not s.lethal]
-    spark_pools: List[List[ShotEvent]] = [[] for _ in range(NUM_SPARKS)]
-    for i, shot in enumerate(non_lethal_shots):
-        spark_pools[i % NUM_SPARKS].append(shot)
-
-    for slot, pool_shots in enumerate(spark_pools):
-        if not pool_shots:
-            continue
-        kf_entries = ["0%{transform:translate(-50px,-50px);opacity:0}"]
-        last_pct = 0.0
-        for s in pool_shots:
-            p0 = (s.t_hit / dur) * 100.0
-            p1 = ((s.t_hit + 0.16) / dur) * 100.0
-            p_pre = max(last_pct + 0.005, p0 - 0.02)
-            p_post = min(99.9, p1 + 0.02)
-            if p0 <= p_pre:
-                p0 = p_pre + 0.005
-            if p1 <= p0:
-                p1 = p0 + 0.06
-            if p_post <= p1:
-                p_post = p1 + 0.01
-            last_pct = p_post
-
-            kf_entries.append(
-                f"{p_pre:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px);opacity:0}}"
-                f"{p0:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px);opacity:1}}"
-                f"{p1:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px);opacity:1}}"
-                f"{p_post:.3f}%{{transform:translate({s.x:.1f}px,{s.y_target:.1f}px);opacity:0}}"
-            )
-        kf_entries.append("100%{transform:translate(-50px,-50px);opacity:0}")
-        css_rules.append(f".sp{slot}{{animation:sp{slot} {dur:.2f}s linear infinite;}}")
-        css_rules.append(f"@keyframes sp{slot}{{{''.join(kf_entries)}}}")
-
-    # -----------------------------------------------------------------------
-    # Build SVG Elements
-    # -----------------------------------------------------------------------
-    defs_sprites = [
-        f'<g id="al1" fill="{th["alien_1"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_ALIEN_1, 1.0, True)}</g>',
-        f'<g id="al2" fill="{th["alien_2"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_ALIEN_2, 1.0, True)}</g>',
-        f'<g id="al3" fill="{th["alien_3"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_ALIEN_3, 1.0, True)}</g>',
-        f'<g id="al4" fill="{th["alien_4"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_ALIEN_4, 1.0, True)}</g>',
-        f'<g id="ufo" fill="{th["ufo"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_UFO, 1.0, True)}</g>',
-        f'<g id="ship" fill="{th["ship"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_SHIP, 1.15, True)}</g>',
-        f'<g id="life" fill="{th["ship"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_LIFE, 1.0, False)}</g>',
-        f'<g id="boom" fill="{th["boom"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_BOOM, 1.0, True)}</g>',
-        f'<g id="spark" fill="{th["spark"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_SPARK, 1.0, True)}</g>',
-        f'<g id="bunker" fill="{th["bunker"]}" shape-rendering="crispEdges">{sprite_to_rects(SPRITE_BUNKER, 1.4, True)}</g>',
-        f'<g id="laser" fill="{th["laser"]}" shape-rendering="crispEdges"><rect x="-1" y="-5" width="2" height="10"/></g>',
-        # Subtle CRT scanlines / LCD dot-matrix pattern
+    dlg_box = [
+        render_rpg_window(16, 224, 514, 102, mode=mode),
         (
-            f'<pattern id="scanlines" width="4" height="3" patternUnits="userSpaceOnUse">'
-            f'<rect width="4" height="1" fill="{th["scanline_color"]}" fill-opacity="{th["scanline_opacity"]}"/>'
-            f'</pattern>'
+            f'<g class="dlg-1">'
+            f'{render_pixel_text(f"> {stats.username[:12]} CASTED SQL BLAST!", 34, 244, 1.75, txt_main, shadow=txt_shadow)}'
+            f'{render_pixel_text("> CHANNELING ANALYTICS PIPELINE...", 34, 272, 1.45, txt_sub, shadow=txt_shadow)}'
+            f'{render_pixel_text("TURN 01 // AUTO-SYNCED WITH GITHUB", 34, 300, 1.15, txt_accent)}'
+            f'</g>'
         ),
-        f'<clipPath id="screenClip"><rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" rx="5"/></clipPath>',
+        (
+            f'<g class="dlg-2">'
+            f'{render_pixel_text(f"> CRITICAL HIT! -{crit_dmg} DMG TO BOSS!", 34, 244, 1.75, txt_accent, shadow=txt_shadow)}'
+            f'{render_pixel_text("> IT WAS SUPER EFFECTIVE!", 34, 272, 1.45, txt_main, shadow=txt_shadow)}'
+            f'{render_pixel_text("NULL DRAGON ARMOR SHATTERED!", 34, 300, 1.15, txt_sub)}'
+            f'</g>'
+        ),
+        (
+            f'<g class="dlg-3">'
+            f'{render_pixel_text("> BLOCKED COUNTER WITH CLEAN CODE!", 34, 244, 1.75, txt_main, shadow=txt_shadow)}'
+            f'{render_pixel_text(f"> COMMITS: {stats.commits:03d}  REPOS: {stats.repos:02d}  STREAK: {stats.streak:02d}D", 34, 272, 1.45, txt_accent, shadow=txt_shadow)}'
+            f'{render_pixel_text(f"+{max(20, stats.commits * 4)} XP GAINED // NEXT TURN READY", 34, 300, 1.15, txt_sub)}'
+            f'</g>'
+        ),
+        f'<polygon points="504,306 516,306 510,314" fill="{txt_accent}" class="blink"/>',
     ]
 
-    if not is_gameboy:
-        defs_sprites.append(
-            '<filter id="neonGlow" x="-30%" y="-30%" width="160%" height="160%">'
-            '<feGaussianBlur stdDeviation="1.4" result="blur"/>'
-            '<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>'
-            '</filter>'
-        )
-
-    # Outer Console / Arcade Bezel
-    bezel_parts: List[str] = []
-    if is_gameboy:
-        # Classic Game Boy DMG Grey Shell + Dark Lens Bezel + Stripes + Red Battery LED
-        bezel_parts.extend([
-            f'<rect x="0" y="0" width="{width}" height="{height}" rx="16" fill="{th["outer_bg"]}"/>',
-            f'<rect x="12" y="8" width="{width - 24}" height="{height - 28}" rx="12" fill="{th["bezel_bg"]}" stroke="{th["bezel_stroke"]}" stroke-width="2"/>',
-            # Iconic magenta & navy stripes along top of Game Boy lens
-            '<rect x="34" y="15" width="314" height="2" fill="#8b1d5c"/>',
-            '<rect x="34" y="19" width="314" height="2" fill="#1e2a6b"/>',
-            '<rect x="542" y="15" width="304" height="2" fill="#8b1d5c"/>',
-            '<rect x="542" y="19" width="304" height="2" fill="#1e2a6b"/>',
-            render_pixel_text("DOT MATRIX WITH STEREO SOUND", 445, 14, 1.0, "#cbd5e1", align="center"),
-            # Glowing Red Battery LED on the left bezel
-            '<circle cx="40" cy="118" r="6" fill="#ff2a2a" opacity="0.28"/>',
-            '<circle cx="40" cy="118" r="3.5" fill="#ff2a2a"/>',
-            '<circle cx="39" cy="117" r="1.2" fill="#ff9999"/>',
-            render_pixel_text("BATT", 40, 130, 1.0, "#cbd5e1", align="center"),
-            # Bottom shell branding
-            render_pixel_text("COMMIT BOY", 86, 275, 1.5, "#334155", align="left"),
-            render_pixel_text("TM", 184, 276, 0.9, "#64748b", align="left"),
-            render_pixel_text("GITHUB EDITION", 794, 277, 1.1, "#64748b", align="right"),
-        ])
-    else:
-        # 80s Neon Arcade CRT Cabinet Bezel
-        bezel_parts.extend([
-            f'<rect x="0" y="0" width="{width}" height="{height}" rx="14" fill="{th["outer_bg"]}"/>',
-            f'<rect x="6" y="6" width="{width - 12}" height="{height - 12}" rx="11" fill="{th["bezel_bg"]}" stroke="{th["bezel_stroke"]}" stroke-width="2"/>',
-            # Subtle corner arcade accent brackets
-            f'<path d="M14 28 V14 H28 M{width - 28} 14 H{width - 14} V28 M14 {height - 28} V{height - 14} H28 M{width - 28} {height - 14} H{width - 14} V{height - 28}" fill="none" stroke="{th["screen_border"]}" stroke-width="2" opacity="0.7"/>',
-        ])
-
-    # Screen Background + Starfield (Dark mode)
-    screen_layers: List[str] = [
-        f'<rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" rx="5" fill="{th["screen_bg"]}" stroke="{th["screen_border"]}" stroke-width="1.5"/>'
-    ]
-
-    if not is_gameboy:
-        rng_stars = random.Random(1978)
-        stars: List[str] = []
-        for _ in range(42):
-            sx = rng_stars.uniform(scr_x + 12, scr_x + scr_w - 12)
-            sy = rng_stars.uniform(scr_y + 34, scr_y + scr_h - 32)
-            col = th["star_1"] if rng_stars.random() < 0.6 else th["star_2"]
-            sz = 1.5 if rng_stars.random() < 0.7 else 2.0
-            stars.append(f'<rect x="{sx:.1f}" y="{sy:.1f}" width="{sz}" height="{sz}" fill="{col}" opacity="0.6"/>')
-        screen_layers.append(f'<g shape-rendering="crispEdges">{"".join(stars)}</g>')
-
-    # Top 8-bit HUD
-    hud_y = scr_y + 11
-    score_str = f"COMMITS {data.total_commits:04d}"
-    title_str = f"@{data.username[:16]}" if data.username else "COMMIT INVADERS"
-    streak_str = f"STREAK {data.longest_streak:02d}D"
-
-    screen_layers.extend([
-        render_pixel_text(score_str, scr_x + 18, hud_y, 1.5, th["hud_primary"], align="left"),
-        render_pixel_text(title_str, scr_x + scr_w / 2.0, hud_y, 1.5, th["hud_accent"], align="center"),
-        render_pixel_text(streak_str, scr_x + scr_w - 58, hud_y, 1.5, th["hud_secondary"], align="right"),
-        # 3 mini ship life icons top-right
-        f'<use xlink:href="#life" x="{scr_x + scr_w - 48:.1f}" y="{hud_y + 2:.1f}"/>',
-        f'<use xlink:href="#life" x="{scr_x + scr_w - 35:.1f}" y="{hud_y + 2:.1f}"/>',
-        f'<use xlink:href="#life" x="{scr_x + scr_w - 22:.1f}" y="{hud_y + 2:.1f}"/>',
-        # Crisp pixel divider line
-        f'<line x1="{scr_x + 12}" y1="{scr_y + 30}" x2="{scr_x + scr_w - 12}" y2="{scr_y + 30}" stroke="{th["divider"]}" stroke-width="1.5" stroke-dasharray="6 4"/>',
-    ])
-
-    # Mystery UFO flying across top lane
-    screen_layers.append('<g class="ufo"><use xlink:href="#ufo"/></g>')
-
-    # Empty day subtle grid dots + Active Commit Invaders
-    empty_dots: List[str] = []
-    invader_uses: List[str] = []
-    for cell in render_cells:
-        cx = grid_x + cell.col * cell_w + cell_w / 2.0
-        cy = grid_y + cell.row * cell_h + cell_h / 2.0
-        if cell.level == 0:
-            empty_dots.append(f'<rect x="{cx - 1:.1f}" y="{cy - 1:.1f}" width="2" height="2"/>')
-        else:
-            cls = f"a{cell.col}_{cell.row}"
-            invader_uses.append(
-                f'<use xlink:href="#al{cell.level}" x="{cx:.1f}" y="{cy:.1f}" class="{cls}"/>'
+    map_rects: List[str] = []
+    mx0, my0 = 688, 254
+    for col_idx, col_vals in enumerate(stats.recent_grid[:26]):
+        for row_idx, lvl in enumerate(col_vals[:7]):
+            map_rects.append(
+                f'<rect x="{mx0 + col_idx * 6}" y="{my0 + row_idx * 8}" width="4.5" height="6" '
+                f'fill="{map_cols[lvl]}" shape-rendering="crispEdges"/>'
             )
 
-    screen_layers.append(
-        f'<g fill="{th["empty_dot"]}" shape-rendering="crispEdges">{"".join(empty_dots)}</g>'
-    )
-    fleet_filter = ' filter="url(#neonGlow)"' if not is_gameboy else ""
-    screen_layers.append(f'<g class="fleet"{fleet_filter}>{"".join(invader_uses)}</g>')
-
-    # 4 Classic Defense Bunkers
-    bunker_positions = [
-        grid_x + grid_w * 0.14,
-        grid_x + grid_w * 0.38,
-        grid_x + grid_w * 0.62,
-        grid_x + grid_w * 0.86,
+    cmd_box = [
+        render_rpg_window(540, 224, 324, 102, mode=mode),
+        f'<g class="blink">{render_pixel_text(">", 554, 241, 1.5, txt_accent)}</g>',
+        render_pixel_text("SQL BLAST", 568, 241, 1.45, txt_main, shadow=txt_shadow),
+        render_pixel_text("REFACTOR", 568, 261, 1.45, txt_sub),
+        render_pixel_text("DEPLOY", 568, 281, 1.45, txt_sub),
+        render_pixel_text("COFFEE", 568, 301, 1.45, txt_sub),
+        f'<line x1="676" y1="236" x2="676" y2="314" stroke="{bar_border}" stroke-width="1.5" opacity="0.4"/>',
+        render_pixel_text("COMMIT DUNGEON MAP", 688, 239, 1.15, txt_accent),
+        f'<g>{"".join(map_rects)}</g>',
     ]
-    bunkers_svg = "".join(
-        f'<use xlink:href="#bunker" x="{bx:.1f}" y="{bunker_y:.1f}"/>'
-        for bx in bunker_positions
-    )
-    screen_layers.append(f'<g opacity="0.88">{bunkers_svg}</g>')
 
-    # Pooled Lasers, Explosions, Boss Sparks, and Player Ship
-    lasers_svg = "".join(
-        f'<g class="l{i}"><use xlink:href="#laser"/></g>'
-        for i, p in enumerate(laser_pools) if p
-    )
-    booms_svg = "".join(
-        f'<g class="b{i}"><use xlink:href="#boom"/></g>'
-        for i, p in enumerate(boom_pools) if p
-    )
-    sparks_svg = "".join(
-        f'<g class="sp{i}"><use xlink:href="#spark"/></g>'
-        for i, p in enumerate(spark_pools) if p
-    )
-    screen_layers.append(lasers_svg)
-    screen_layers.append(booms_svg)
-    screen_layers.append(sparks_svg)
-    screen_layers.append(f'<g class="ship"{fleet_filter}><use xlink:href="#ship"/></g>')
+    scanline_opacity = "0.06" if is_light else "0.14"
+    scanline_color = "#0f380f" if is_light else "#000000"
 
-    # Wave Clear celebration overlay (flashes cleanly right before next wave resets)
-    banner_x = scr_x + scr_w / 2.0
-    banner_y = grid_y + 42.0
-    screen_layers.append(
-        f'<g class="wave-clear">'
-        f'<rect x="{banner_x - 135:.1f}" y="{banner_y - 12:.1f}" width="270" height="44" rx="4" '
-        f'fill="{th["screen_bg"]}" stroke="{th["hud_accent"]}" stroke-width="2"/>'
-        f'{render_pixel_text("WAVE CLEARED!", banner_x, banner_y + 1, 2.2, th["hud_accent"], align="center")}'
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
+        f'role="img" aria-label="RPG Hero Battle — {stats.username}">'
+        f'<style>{css}</style>'
+        f'<defs>'
+        f'<linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="{bg_top}"/><stop offset="100%" stop-color="{bg_bot}"/>'
+        f'</linearGradient>'
+        f'<linearGradient id="ffBoxGrad" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="#173885"/><stop offset="100%" stop-color="#071333"/>'
+        f'</linearGradient>'
+        f'<pattern id="scan" width="4" height="3" patternUnits="userSpaceOnUse">'
+        f'<rect width="4" height="1" fill="{scanline_color}" fill-opacity="{scanline_opacity}"/>'
+        f'</pattern>'
+        f'<clipPath id="frameClip"><rect width="{w}" height="{h}" rx="12"/></clipPath>'
+        f'</defs>'
+        f'<g clip-path="url(#frameClip)">'
+        f'{"".join(bg_elems)}'
+        f'{"".join(hero_box)}'
+        f'{"".join(boss_box)}'
+        f'{"".join(combat_layer)}'
+        f'{"".join(dlg_box)}'
+        f'{"".join(cmd_box)}'
+        f'<rect width="{w}" height="{h}" fill="url(#scan)" pointer-events="none"/>'
         f'</g>'
-    )
-
-    # Bottom Ground Line & Arcade Status Bar
-    ground_y = scr_y + scr_h - 20
-    footer_y = ground_y + 6
-    screen_layers.extend([
-        f'<line x1="{scr_x + 12}" y1="{ground_y}" x2="{scr_x + scr_w - 12}" y2="{ground_y}" stroke="{th["ground"]}" stroke-width="2"/>',
-        render_pixel_text(f"ACTIVE DAYS {data.active_days:03d}", scr_x + 18, footer_y, 1.2, th["hud_secondary"], align="left"),
-        render_pixel_text("COMMIT INVADERS", scr_x + scr_w / 2.0, footer_y, 1.2, th["hud_primary"], align="center"),
-        f'<g class="blink">{render_pixel_text("INSERT COIN", scr_x + scr_w - 18, footer_y, 1.2, th["hud_accent"], align="right")}</g>',
-    ])
-
-    # CRT Scanlines / Game Boy LCD overlay
-    scanlines_overlay = (
-        f'<rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" '
-        f'fill="url(#scanlines)" pointer-events="none"/>'
-    )
-
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" '
-        f'xmlns:xlink="http://www.w3.org/1999/xlink" '
-        f'viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
-        f'role="img" aria-label="GitHub Commit Invaders — {data.username}">'
-        f'<style>{"".join(css_rules)}</style>'
-        f'<defs>{"".join(defs_sprites)}</defs>'
-        f'{"".join(bezel_parts)}'
-        f'<g clip-path="url(#screenClip)">'
-        f'{"".join(screen_layers)}'
-        f'{scanlines_overlay}'
-        f'</g>'
+        f'<rect x="1" y="1" width="{w - 2}" height="{h - 2}" rx="12" fill="none" stroke="{bar_border}" stroke-width="2" opacity="0.7"/>'
         f'</svg>'
     )
-    return svg
 
-
-# ---------------------------------------------------------------------------
-# CLI Entrypoint
-# ---------------------------------------------------------------------------
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate retro Space Invaders SVGs from GitHub commits.")
-    parser.add_argument("--username", default=os.environ.get("GITHUB_USERNAME", ""), help="GitHub username")
-    parser.add_argument("--out-dir", default="dist", help="Output directory for generated SVGs")
-    parser.add_argument("--demo", action="store_true", help="Use realistic demo data instead of calling GitHub API")
-    parser.add_argument("--strict", action="store_true", help="Always render only raw commit cells without sparse arcade formation")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed for demo mode")
+    parser = argparse.ArgumentParser(description="Generate 16-bit RPG Hero Battle SVGs from GitHub stats.")
+    parser.add_argument("--username", default=os.environ.get("GITHUB_USERNAME", ""))
+    parser.add_argument("--hero-class", default=os.environ.get("HERO_CLASS", "DATA MAGE"))
+    parser.add_argument("--out-dir", default="dist")
+    parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN", "").strip()
-    username = args.username.strip() or os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip() or "octocat"
+    username = args.username.strip() or os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip() or "Edmagno"
 
     if args.demo or not token:
         if not args.demo:
-            print("No GITHUB_TOKEN found — generating with demo contribution data.", file=sys.stderr)
-        data = generate_demo_contributions(username=username, seed=args.seed)
+            print("No GITHUB_TOKEN found — generating with demo stats.", file=sys.stderr)
+        stats = build_demo_stats(username=username, hero_class=args.hero_class)
     else:
-        print(f"Fetching contributions for @{username} via GitHub GraphQL API...")
-        data = fetch_github_contributions(username=username, token=token)
+        print(f"Fetching GitHub stats for @{username}...")
+        stats = fetch_github_stats(username=username, token=token, hero_class=args.hero_class)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    for mode in ("dark", "light"):
+        svg = build_hero_battle_svg(stats, mode=mode)
+        path = out_dir / f"rpg-hero-{mode}.svg"
+        path.write_text(svg, encoding="utf-8")
+        print(f"Generated {path} ({len(svg) / 1024:.1f} KB)")
 
-    dark_svg = build_svg(data, theme_name="dark", strict=args.strict)
-    light_svg = build_svg(data, theme_name="light", strict=args.strict)
-
-    dark_path = out_dir / "commit-invaders-dark.svg"
-    light_path = out_dir / "commit-invaders-light.svg"
-
-    dark_path.write_text(dark_svg, encoding="utf-8")
-    light_path.write_text(light_svg, encoding="utf-8")
-
-    print(
-        f"Generated SVGs for @{data.username} "
-        f"({data.total_commits} commits, {data.active_days} active days, {data.longest_streak}d streak):"
-    )
-    print(f"  - {dark_path} ({len(dark_svg) / 1024:.1f} KB)")
-    print(f"  - {light_path} ({len(light_svg) / 1024:.1f} KB)")
+    print(f"Stats: @{stats.username} | LV.{stats.level} | commits={stats.commits} | repos={stats.repos} | streak={stats.streak}d")
     return 0
 
 
