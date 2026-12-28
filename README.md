@@ -7,18 +7,18 @@
 <picture>
   <source
     media="(prefers-color-scheme: dark)"
-    srcset="https://raw.githubusercontent.com/Edmagno/Edmagno/output/dist/commit-invaders-dark.svg"
+    srcset="https://raw.githubusercontent.com/Edmagno/Edmagno/output/dist/rpg-hero-dark.svg"
   />
   <source
     media="(prefers-color-scheme: light)"
-    srcset="https://raw.githubusercontent.com/Edmagno/Edmagno/output/dist/commit-invaders-light.svg"
+    srcset="https://raw.githubusercontent.com/Edmagno/Edmagno/output/dist/rpg-hero-light.svg"
   />
   <img
-    alt="GitHub Commit Invaders — Space Invaders animado com commits"
-    src="https://raw.githubusercontent.com/Edmagno/Edmagno/output/dist/commit-invaders-dark.svg"
+    alt="RPG Hero Battle — Batalha 16-bit sincronizada com o GitHub"
+    src="https://raw.githubusercontent.com/Edmagno/Edmagno/output/dist/rpg-hero-dark.svg"
   />
 </picture>
 
-<sub>👾 <b>Commit Invaders</b> — Space Invaders retrô gerado automaticamente via GitHub Actions (Arcade CRT no Dark Mode · Game Boy no Light Mode)</sub>
+<sub>⚔️ <b>RPG Hero Battle</b> — Ficha e batalha 16-bit sincronizadas diariamente com meus dados do GitHub (SNES no Dark Mode · Game Boy no Light Mode)</sub>
 
 </div>
