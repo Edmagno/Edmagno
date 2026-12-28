@@ -1,0 +1,43 @@
+name: Generate Commit Invaders
+
+on:
+  schedule:
+    # Roda automaticamente todo dia às 03:00 UTC
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate retro Space Invaders SVGs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+        run: python3 generate.py --out-dir dist
+
+      - name: Push SVGs to output branch (without polluting commit graph)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          TMP_DIR=$(mktemp -d)
+          cp dist/commit-invaders-dark.svg "$TMP_DIR/"
+          cp dist/commit-invaders-light.svg "$TMP_DIR/"
+
+          git checkout --orphan output
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p dist
+          cp "$TMP_DIR"/*.svg dist/
+          git add dist/commit-invaders-dark.svg dist/commit-invaders-light.svg
+          git commit -m "chore: update commit invaders SVGs"
+          git push -f origin output
